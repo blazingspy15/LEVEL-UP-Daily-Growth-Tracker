@@ -77,7 +77,7 @@ export function OnboardingFlow() {
   };
 
   return (
-    <div className="min-h-[100dvh] bg-bg text-ink subtle-grid-bg">
+    <div className="min-h-[100dvh] overflow-x-clip bg-bg text-ink subtle-grid-bg">
       <div className="mx-auto flex min-h-[100dvh] max-w-lg flex-col px-5 pb-8 pt-6 safe-top safe-bottom">
         {/* Top bar */}
         <div className="flex items-center justify-between">

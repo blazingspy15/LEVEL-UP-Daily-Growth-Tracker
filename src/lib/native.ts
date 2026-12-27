@@ -6,6 +6,11 @@ import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Preferences } from '@capacitor/preferences';
 import { APP_STORAGE_KEY } from './constants';
+import {
+  FOCUS_TIMER_NOTIFICATION_ID,
+  TEST_NOTIFICATION_ID,
+  buildReminderPlan,
+} from './reminders';
 import type { Habit, ThemeMode, UserProfile } from '../types';
 
 export const isNativeAndroid = () =>
@@ -61,12 +66,13 @@ export async function triggerNativeHaptic(
  * Mirror persisted app state into native Android SharedPreferences
  * so user progress survives WebView cache clears or low-memory restarts.
  */
-export async function persistToNativeStorage(json: string): Promise<void> {
-  if (!isNativePlatform()) return;
+export async function persistToNativeStorage(json: string): Promise<boolean> {
+  if (!isNativePlatform()) return false;
   try {
     await Preferences.set({ key: APP_STORAGE_KEY, value: json });
+    return true;
   } catch {
-    // Non-fatal; localStorage remains active
+    return false;
   }
 }
 
@@ -163,7 +169,7 @@ export async function sendNativeTestNotification(): Promise<boolean> {
     await LocalNotifications.schedule({
       notifications: [
         {
-          id: 99999,
+          id: TEST_NOTIFICATION_ID,
           title: 'LEVEL UP Reminder',
           body: 'Keep your streak alive! Aim to be 1% better today.',
           schedule: { at: new Date(Date.now() + 1500) },
@@ -179,7 +185,58 @@ export async function sendNativeTestNotification(): Promise<boolean> {
 }
 
 /**
+ * Schedule a one-shot Android LocalNotification for when a Focus Timer finishes
+ * (ensures alerts arrive reliably even when the app is backgrounded or screen locked).
+ */
+export async function scheduleFocusTimerNotification(
+  endTimestamp: number,
+  phase: 'focus' | 'short_break' | 'long_break',
+  durationMinutes: number
+): Promise<void> {
+  if (!isNativePlatform()) return;
+  if (endTimestamp <= Date.now() + 1000) return;
+  try {
+    const perm = await LocalNotifications.checkPermissions();
+    if (perm.display !== 'granted') return;
+
+    await LocalNotifications.cancel({
+      notifications: [{ id: FOCUS_TIMER_NOTIFICATION_ID }],
+    });
+
+    const isFocus = phase === 'focus';
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: FOCUS_TIMER_NOTIFICATION_ID,
+          title: isFocus ? 'Focus session complete!' : 'Break finished!',
+          body: isFocus
+            ? `Great work! You stayed focused for ${durationMinutes} minutes.`
+            : 'Ready to dive back into your next focus session?',
+          schedule: { at: new Date(endTimestamp), allowWhileIdle: true },
+          smallIcon: 'ic_stat_levelup',
+          iconColor: '#A3E635',
+        },
+      ],
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function cancelFocusTimerNotification(): Promise<void> {
+  if (!isNativePlatform()) return;
+  try {
+    await LocalNotifications.cancel({
+      notifications: [{ id: FOCUS_TIMER_NOTIFICATION_ID }],
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
  * Sync recurring Android Local Notifications for daily & per-habit reminders.
+ * Strictly preserves active Focus Timer notification ID (9000) and avoids duplicates.
  */
 export async function syncScheduledReminders(
   profile: UserProfile,
@@ -192,58 +249,33 @@ export async function syncScheduledReminders(
     if (perm.display !== 'granted') return;
 
     const pending = await LocalNotifications.getPending();
-    if (pending.notifications.length > 0) {
-      await LocalNotifications.cancel({
-        notifications: pending.notifications.map((n) => ({ id: n.id })),
-      });
+    const toCancel = pending.notifications
+      .filter((n) => n.id !== FOCUS_TIMER_NOTIFICATION_ID && n.id !== TEST_NOTIFICATION_ID)
+      .map((n) => ({ id: n.id }));
+    if (toCancel.length > 0) {
+      await LocalNotifications.cancel({ notifications: toCancel });
     }
 
-    if (!profile.notificationsEnabled) return;
+    const plan = buildReminderPlan(profile, habits, currentStreak);
+    if (plan.length === 0) return;
 
-    const notifications: Parameters<typeof LocalNotifications.schedule>[0]['notifications'] = [];
-
-    // Daily reminder per selected weekday (IDs 100..106)
-    const [dh, dm] = (profile.reminderTime || '09:00').split(':').map(Number);
-    for (const jsDay of profile.reminderDays) {
-      // Capacitor weekday: 1=Sun, 2=Mon, ..., 7=Sat
-      const capWeekday = jsDay + 1;
-      notifications.push({
-        id: 100 + jsDay,
-        title: currentStreak > 0 ? `Keep your ${currentStreak}-day streak alive!` : 'Your daily missions are waiting',
-        body: "Open LEVEL UP and become 1% better today.",
+    await LocalNotifications.schedule({
+      notifications: plan.map((item) => ({
+        id: item.id,
+        title: item.title,
+        body: item.body,
         schedule: {
-          on: { weekday: capWeekday, hour: dh || 9, minute: dm || 0 },
+          on:
+            item.weekday !== undefined
+              ? { weekday: item.weekday, hour: item.hour, minute: item.minute }
+              : { hour: item.hour, minute: item.minute },
           repeats: true,
           allowWhileIdle: true,
         },
         smallIcon: 'ic_stat_levelup',
         iconColor: '#A3E635',
-      });
-    }
-
-    // Individual habit reminders (IDs 1000+)
-    habits
-      .filter((h) => !h.archived && h.reminderEnabled && h.reminderTime)
-      .slice(0, 20)
-      .forEach((h, idx) => {
-        const [hh, mm] = (h.reminderTime || '08:30').split(':').map(Number);
-        notifications.push({
-          id: 1000 + idx,
-          title: `Time to LEVEL UP: ${h.title}`,
-          body: `${h.targetMinutes} min session · +${h.xpReward} XP waiting.`,
-          schedule: {
-            on: { hour: hh || 8, minute: mm || 30 },
-            repeats: true,
-            allowWhileIdle: true,
-          },
-          smallIcon: 'ic_stat_levelup',
-          iconColor: '#A3E635',
-        });
-      });
-
-    if (notifications.length > 0) {
-      await LocalNotifications.schedule({ notifications });
-    }
+      })),
+    });
   } catch {
     // Non-fatal
   }

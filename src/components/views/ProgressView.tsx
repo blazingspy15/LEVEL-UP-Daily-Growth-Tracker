@@ -284,35 +284,41 @@ export function ProgressView({ initialSubTab }: ProgressViewProps) {
             <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
               Daily Completion Rate (%)
             </h3>
-            <div className="mt-3 h-48 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={analytics.dailySeries}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: tickColor, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={16}
-                  />
-                  <YAxis
-                    domain={[0, 100]}
-                    tick={{ fill: tickColor, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={28}
-                  />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Bar
-                    dataKey="completionRate"
-                    name="Completion %"
-                    fill={accentHex}
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={28}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            {!analytics.hasAnyActivity ? (
+              <p className="mt-3 rounded-2xl border border-dashed border-line py-10 text-center text-xs text-muted">
+                Complete a habit to see your daily completion chart.
+              </p>
+            ) : (
+              <div className="mt-3 h-48 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={analytics.dailySeries} margin={{ left: -8, right: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fill: tickColor, fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      minTickGap={range === '7d' ? 8 : 24}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: tickColor, fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={32}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Bar
+                      dataKey="completionRate"
+                      name="Completion %"
+                      fill={accentHex}
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={28}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
 
           {/* XP Over Time Chart */}
@@ -320,42 +326,48 @@ export function ProgressView({ initialSubTab }: ProgressViewProps) {
             <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
               XP Earned Over Time
             </h3>
-            <div className="mt-3 h-48 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={analytics.dailySeries}>
-                  <defs>
-                    <linearGradient id="xpGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor={accentHex} stopOpacity={0.35} />
-                      <stop offset="95%" stopColor={accentHex} stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: tickColor, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={16}
-                  />
-                  <YAxis
-                    tick={{ fill: tickColor, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={30}
-                  />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Area
-                    type="monotone"
-                    dataKey="xp"
-                    name="XP"
-                    stroke={accentHex}
-                    strokeWidth={2.5}
-                    fillOpacity={1}
-                    fill="url(#xpGrad)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+            {!analytics.hasAnyActivity ? (
+              <p className="mt-3 rounded-2xl border border-dashed border-line py-10 text-center text-xs text-muted">
+                Your XP growth curve will appear after your first activity.
+              </p>
+            ) : (
+              <div className="mt-3 h-48 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={analytics.dailySeries} margin={{ left: -8, right: 4 }}>
+                    <defs>
+                      <linearGradient id="xpGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor={accentHex} stopOpacity={0.35} />
+                        <stop offset="95%" stopColor={accentHex} stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fill: tickColor, fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      minTickGap={range === '7d' ? 8 : 24}
+                    />
+                    <YAxis
+                      tick={{ fill: tickColor, fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={34}
+                    />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Area
+                      type="monotone"
+                      dataKey="xp"
+                      name="XP"
+                      stroke={accentHex}
+                      strokeWidth={2.5}
+                      fillOpacity={1}
+                      fill="url(#xpGrad)"
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
 
           {/* Skill Hours Breakdown */}
@@ -552,11 +564,15 @@ export function ProgressView({ initialSubTab }: ProgressViewProps) {
                   >
                     <div className="min-w-0">
                       <p className="truncate text-xs font-bold text-ink">{habit.title}</p>
-                      <p className="text-[10px] text-muted">Best: {streak.longest}d</p>
+                      <p className="text-[10px] text-muted">
+                        Best: {streak.longest}
+                        {streak.unit}
+                      </p>
                     </div>
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 font-mono text-xs font-bold text-amber-400">
                       <Flame className="h-3 w-3" />
-                      {streak.current}d
+                      {streak.current}
+                      {streak.unit}
                     </span>
                   </div>
                 ))}

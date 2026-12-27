@@ -22,6 +22,7 @@ import { getSkillStats } from '../../lib/stats';
 import { useApp } from '../../store/AppContext';
 import type { HabitCategory, Skill } from '../../types';
 import { Modal } from '../ui/Modal';
+import { ConfirmModal } from '../ui/ConfirmModal';
 
 interface SkillsViewProps {
   quickLogSkillId: string | null;
@@ -51,6 +52,7 @@ export function SkillsView({
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [logModalSkillId, setLogModalSkillId] = useState<string | null>(null);
+  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<Skill | null>(null);
 
   // Sync external quick log trigger
   const activeLogSkillId = logModalSkillId || quickLogSkillId;
@@ -576,12 +578,7 @@ export function SkillsView({
                     <Edit3 className="h-4 w-4" />
                   </button>
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Delete "${detailSkill.name}"?`)) {
-                        deleteSkill(detailSkill.id);
-                        setDetailSkillId(null);
-                      }
-                    }}
+                    onClick={() => setConfirmDeleteSkill(detailSkill)}
                     className="rounded-xl bg-surface p-2 text-muted hover:text-rose-400"
                     aria-label="Delete skill"
                   >
@@ -704,6 +701,22 @@ export function SkillsView({
           );
         })()}
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteSkill)}
+        title="Delete skill?"
+        message={`This removes "${confirmDeleteSkill?.name ?? ''}" and its milestones from My Skills. Logged XP remains safe.`}
+        confirmLabel="Delete"
+        destructive
+        onCancel={() => setConfirmDeleteSkill(null)}
+        onConfirm={() => {
+          if (confirmDeleteSkill) {
+            deleteSkill(confirmDeleteSkill.id);
+            setDetailSkillId(null);
+          }
+          setConfirmDeleteSkill(null);
+        }}
+      />
     </div>
   );
 }

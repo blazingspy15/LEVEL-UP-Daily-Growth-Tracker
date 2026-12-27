@@ -10,7 +10,6 @@ const config: CapacitorConfig = {
   android: {
     backgroundColor: '#09090B',
     allowMixedContent: false,
-    captureInput: true,
     webContentsDebuggingEnabled: false,
   },
   plugins: {
@@ -30,8 +29,8 @@ const config: CapacitorConfig = {
       overlaysWebView: false,
     },
     Keyboard: {
-      resize: 'body',
-      resizeOnFullScreen: true,
+      resize: 'native',
+      resizeOnFullScreen: false,
     },
     LocalNotifications: {
       smallIcon: 'ic_stat_levelup',

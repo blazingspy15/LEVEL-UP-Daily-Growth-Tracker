@@ -1,5 +1,18 @@
 import type { Habit, WeekStart } from '../types';
 
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Validate a strict local YYYY-MM-DD date string.
+ */
+export function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE_KEY_RE.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
 /**
  * Local-timezone safe YYYY-MM-DD formatter.
  * NEVER uses toISOString() so streaks never shift or reset due to UTC conversion.
@@ -13,6 +26,15 @@ export function toLocalDateKey(date: Date = new Date()): string {
 
 export function getTodayKey(): string {
   return toLocalDateKey(new Date());
+}
+
+/**
+ * Convert an ISO timestamp string (or epoch ms) into a local YYYY-MM-DD key.
+ */
+export function timestampToLocalDateKey(ts: string | number): string {
+  const dt = new Date(ts);
+  if (Number.isNaN(dt.getTime())) return getTodayKey();
+  return toLocalDateKey(dt);
 }
 
 /**
@@ -45,15 +67,20 @@ export function getWeekStartKey(key: string, weekStart: WeekStart = 'mon'): stri
   return addDays(key, offset);
 }
 
+export function getWeekEndKey(key: string, weekStart: WeekStart = 'mon'): string {
+  return addDays(getWeekStartKey(key, weekStart), 6);
+}
+
 export function getWeekPeriodKey(key: string, weekStart: WeekStart = 'mon'): string {
   return `week-${getWeekStartKey(key, weekStart)}`;
 }
 
 export function getDateRangeKeys(startKey: string, endKey: string): string[] {
   const keys: string[] = [];
+  if (startKey > endKey) return keys;
   let cursor = startKey;
   let guard = 0;
-  while (cursor <= endKey && guard < 1200) {
+  while (cursor <= endKey && guard < 1800) {
     keys.push(cursor);
     cursor = addDays(cursor, 1);
     guard++;
@@ -97,9 +124,9 @@ export function isHabitScheduledOnDate(habit: Habit, dateKey: string): boolean {
   if (dateKey < habit.createdDate) return false;
   if (habit.scheduleType === 'daily') return true;
   if (habit.scheduleType === 'custom') {
-    return habit.customDays.includes(getDayOfWeek(dateKey));
+    return Array.isArray(habit.customDays) && habit.customDays.includes(getDayOfWeek(dateKey));
   }
-  // Weekly habits are available every day until target is reached (or shown daily)
+  // Weekly habits are available any day within their week
   return true;
 }
 

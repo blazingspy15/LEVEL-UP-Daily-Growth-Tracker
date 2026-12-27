@@ -9,12 +9,12 @@ import React, {
 } from 'react';
 import {
   ACHIEVEMENTS,
-  ALL_CHALLENGES,
+  APP_STORAGE_KEY,
   CATEGORY_COLORS,
   XP_REWARDS,
   computeLevelInfo,
 } from '../lib/constants';
-import { getTodayKey } from '../lib/dates';
+import { getTodayKey, isHabitScheduledOnDate } from '../lib/dates';
 import {
   isNotificationSupported,
   playChime,
@@ -22,14 +22,17 @@ import {
   vibrate,
 } from '../lib/notifications';
 import {
+  cancelFocusTimerNotification,
   isNativePlatform,
   persistToNativeStorage,
   readFromNativeStorage,
+  scheduleFocusTimerNotification,
   syncNativeStatusBar,
   syncScheduledReminders,
   triggerNativeHaptic,
 } from '../lib/native';
 import {
+  areAllDailyMissionsDone,
   calculateOverallStreak,
   challengeStateKey,
   completionKey,
@@ -43,8 +46,21 @@ import {
   loadState,
   makeId,
   parseBackupJson,
+  resolveHydratedState,
   saveState,
 } from '../lib/storage';
+import {
+  buildTimerDedupeKey,
+  computeRemainingSeconds,
+  createPausedTimer,
+  createResetTimer,
+  createSkippedTimer,
+  createStartedTimer,
+  getCompletedTimerDateKey,
+  getNextPhaseAfterFocus,
+  getTimerPhaseDurationSeconds,
+  isTimerExpired,
+} from '../lib/timer';
 import type {
   AppState,
   ChallengeDefinition,
@@ -72,6 +88,7 @@ export interface TimerCompletedSummary {
 
 interface AppContextValue {
   state: AppState;
+  isHydrated: boolean;
   todayKey: string;
   totalXp: number;
   levelInfo: LevelInfo;
@@ -104,6 +121,7 @@ interface AppContextValue {
   // Habits
   addHabit: (habit: Omit<Habit, 'id' | 'createdDate' | 'color'> & { color?: string }) => void;
   updateHabit: (id: string, patch: Partial<Habit>) => void;
+  archiveHabit: (id: string, archived?: boolean) => void;
   deleteHabit: (id: string) => void;
   toggleHabitCompletion: (habitId: string, dateKey?: string, minutesSpent?: number) => void;
   updateHabitMinutes: (habitId: string, dateKey: string, minutes: number) => void;
@@ -183,7 +201,8 @@ function appendUniqueXp(
 
 function evaluateAchievementsAndBonuses(
   prevState: AppState,
-  todayKey: string
+  actionDate: string,
+  streakAnchorDate: string = getTodayKey()
 ): {
   nextState: AppState;
   newAchievements: string[];
@@ -196,16 +215,15 @@ function evaluateAchievementsAndBonuses(
   const achievements = { ...prevState.achievements };
   const newAchievements: string[] = [];
 
-  // 1) Daily all-missions bonus XP (once per day)
-  const todaySummary = getDayHabitSummary({ ...prevState, xpLedger: ledger }, todayKey);
-  if (todaySummary.scheduled > 0 && todaySummary.completed === todaySummary.scheduled) {
+  // 1) Daily all-missions bonus XP (once per actionDate)
+  if (areAllDailyMissionsDone({ ...prevState, xpLedger: ledger }, actionDate)) {
     const res = appendUniqueXp(
       ledger,
-      `daily_bonus::${todayKey}`,
+      `daily_bonus::${actionDate}`,
       XP_REWARDS.ALL_DAILY_MISSIONS,
       'daily_bonus',
       'All daily missions completed',
-      todayKey
+      actionDate
     );
     if (res.added) {
       ledger = res.ledger;
@@ -213,8 +231,8 @@ function evaluateAchievementsAndBonuses(
     }
   }
 
-  // 2) Streak 7-day milestone bonus XP
-  const streak = calculateOverallStreak({ ...prevState, xpLedger: ledger }, todayKey);
+  // 2) Streak 7-day milestone bonus XP (anchored against current local date)
+  const streak = calculateOverallStreak({ ...prevState, xpLedger: ledger }, streakAnchorDate);
   if (streak.current >= 7) {
     const milestoneTier = Math.floor(streak.current / 7) * 7;
     const res = appendUniqueXp(
@@ -223,7 +241,7 @@ function evaluateAchievementsAndBonuses(
       XP_REWARDS.STREAK_7_DAYS,
       'streak_bonus',
       `${milestoneTier}-day streak milestone`,
-      todayKey
+      streakAnchorDate
     );
     if (res.added) {
       ledger = res.ledger;
@@ -266,7 +284,7 @@ function evaluateAchievementsAndBonuses(
         def.xpBonus,
         'achievement',
         `Achievement: ${def.title}`,
-        todayKey
+        streakAnchorDate
       );
       if (res.added) {
         ledger = res.ledger;
@@ -281,6 +299,7 @@ function evaluateAchievementsAndBonuses(
   return {
     nextState: {
       ...prevState,
+      lastModified: new Date().toISOString(),
       xpLedger: ledger,
       achievements,
       profile: {
@@ -294,8 +313,27 @@ function evaluateAchievementsAndBonuses(
   };
 }
 
+function getPersistFingerprint(s: AppState): string {
+  // Exclude ephemeral countdown `remainingSeconds` ticks so we don't thrash storage every second
+  return JSON.stringify({
+    ...s,
+    timer: {
+      mode: s.timer.mode,
+      phase: s.timer.phase,
+      customMinutes: s.timer.customMinutes,
+      pomodoroRound: s.timer.pomodoroRound,
+      isRunning: s.timer.isRunning,
+      durationSeconds: s.timer.durationSeconds,
+      endTimestamp: s.timer.endTimestamp,
+      linkedSkillId: s.timer.linkedSkillId,
+      linkedHabitId: s.timer.linkedHabitId,
+    },
+  });
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AppState>(() => loadState());
+  const [isHydrated, setIsHydrated] = useState<boolean>(() => !isNativePlatform());
   const [todayKey, setTodayKey] = useState<string>(() => getTodayKey());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [levelUp, setLevelUp] = useState<LevelUpCelebration | null>(null);
@@ -303,41 +341,63 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [reflectionOpen, setReflectionOpen] = useState(false);
   const [timerSummary, setTimerSummary] = useState<TimerCompletedSummary | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
-  const nativeHydratedRef = useRef(false);
 
   const prevLevelRef = useRef<number>(computeLevelInfo(getTotalXp(state)).level);
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // Hydrate from native Android SharedPreferences if localStorage was wiped
+  const lastPersistedFpRef = useRef<string>('');
+  const completedTimerKeysRef = useRef<Set<string>>(new Set());
+  const sentHabitRemindersRef = useRef<Set<string>>(new Set());
+
+  // 1) Safe Native Hydration Barrier:
+  // On Android, read SharedPreferences BEFORE enabling persistence writes so we never
+  // overwrite existing user progress with an empty default state after a cache clear.
   useEffect(() => {
-    if (!isNativePlatform() || nativeHydratedRef.current) return;
-    nativeHydratedRef.current = true;
-    void readFromNativeStorage().then((raw) => {
-      if (!raw) return;
-      try {
-        const localHasData = Boolean(window.localStorage.getItem('level_up_growth_tracker_v1'));
-        if (!localHasData) {
-          const restored = parseBackupJson(raw);
-          prevLevelRef.current = computeLevelInfo(getTotalXp(restored)).level;
-          setState(restored);
+    if (!isNativePlatform()) {
+      setIsHydrated(true);
+      return;
+    }
+    let cancelled = false;
+    void readFromNativeStorage()
+      .then((nativeRaw) => {
+        if (cancelled) return;
+        let localRaw: string | null = null;
+        try {
+          localRaw = window.localStorage.getItem(APP_STORAGE_KEY);
+        } catch {
+          localRaw = null;
         }
-      } catch {
-        // Ignore malformed native backup
-      }
-    });
+        const resolved = resolveHydratedState(localRaw, nativeRaw, getTodayKey());
+        if (resolved.source === 'native') {
+          prevLevelRef.current = computeLevelInfo(getTotalXp(resolved.state)).level;
+          setState(resolved.state);
+          lastPersistedFpRef.current = getPersistFingerprint(resolved.state);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Persist to localStorage + mirror to native Android SharedPreferences
+  // 2) Persist state ONLY after hydration completes, skipping ephemeral timer ticks
   useEffect(() => {
+    if (!isHydrated) return;
+    const fp = getPersistFingerprint(state);
+    if (fp === lastPersistedFpRef.current) return;
+    lastPersistedFpRef.current = fp;
+
     const ok = saveState(state);
-    setStorageError(ok ? null : 'Storage quota full. Please export a backup.');
+    setStorageError(ok ? null : 'Storage limit reached. Export a JSON backup in Profile.');
     if (isNativePlatform()) {
       void persistToNativeStorage(JSON.stringify(state));
     }
-  }, [state]);
+  }, [state, isHydrated]);
 
-  // Apply theme class, meta theme-color, & native Android Status Bar
+  // 3) Apply theme class, meta theme-color, & native Android Status Bar
   useEffect(() => {
     const root = document.documentElement;
     if (state.profile.theme === 'dark') {
@@ -352,7 +412,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void syncNativeStatusBar(state.profile.theme);
   }, [state.profile.theme]);
 
-  // Keep local date fresh across midnight or tab wake-up
+  // 4) Keep local date fresh across midnight, timezone changes, or app resume
   useEffect(() => {
     const checkDate = () => {
       const nowKey = getTodayKey();
@@ -389,19 +449,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Detect Level Up transition
   useEffect(() => {
-    if (levelInfo.level > prevLevelRef.current && state.profile.onboardingCompleted) {
+    if (isHydrated && levelInfo.level > prevLevelRef.current && state.profile.onboardingCompleted) {
       setLevelUp({ newLevel: levelInfo });
       if (state.profile.soundEnabled) playChime('levelup');
       vibrate([30, 50, 30, 50, 60]);
     }
     prevLevelRef.current = levelInfo.level;
-  }, [levelInfo, state.profile.onboardingCompleted, state.profile.soundEnabled]);
+  }, [isHydrated, levelInfo, state.profile.onboardingCompleted, state.profile.soundEnabled]);
 
   // Sync recurring Android Local Notifications when settings/habits change
   useEffect(() => {
-    if (!isNativePlatform() || !state.profile.onboardingCompleted) return;
+    if (!isHydrated || !isNativePlatform() || !state.profile.onboardingCompleted) return;
     void syncScheduledReminders(state.profile, state.habits, overallStreak.current);
   }, [
+    isHydrated,
     state.profile.notificationsEnabled,
     state.profile.reminderTime,
     state.profile.reminderDays,
@@ -410,89 +471,120 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     overallStreak.current,
   ]);
 
-  // Daily reminder checker (runs when app is open)
+  // Daily reminder checker for web browsers (foreground only, deduplicated!)
   useEffect(() => {
-    if (!state.profile.notificationsEnabled || !state.profile.onboardingCompleted) return;
+    if (
+      !isHydrated ||
+      isNativePlatform() ||
+      !state.profile.notificationsEnabled ||
+      !state.profile.onboardingCompleted ||
+      !isNotificationSupported()
+    ) {
+      return;
+    }
     const checkReminder = () => {
+      if (Notification.permission !== 'granted') return;
       const s = stateRef.current;
       const now = new Date();
       const dow = now.getDay();
-      if (!s.profile.reminderDays.includes(dow)) return;
       const hh = String(now.getHours()).padStart(2, '0');
       const mm = String(now.getMinutes()).padStart(2, '0');
       const nowTime = `${hh}:${mm}`;
       const today = getTodayKey();
-      const summary = getDayHabitSummary(s, today);
+
       if (
+        s.profile.reminderDays.includes(dow) &&
         nowTime === s.profile.reminderTime &&
-        s.profile.lastReminderSentDate !== today &&
-        summary.scheduled > summary.completed
+        s.profile.lastReminderSentDate !== today
       ) {
-        const streak = calculateOverallStreak(s, today).current;
-        const body =
-          streak > 0
-            ? `Keep your ${streak}-day streak alive! ${summary.scheduled - summary.completed} mission(s) left today.`
-            : `Your daily missions are waiting. Aim to be 1% better today.`;
-        void showNativeNotification('LEVEL UP Reminder', body);
-        setState((prev) => ({
-          ...prev,
-          profile: { ...prev.profile, lastReminderSentDate: today },
-        }));
+        const summary = getDayHabitSummary(s, today);
+        if (summary.scheduled > summary.completed) {
+          const streak = calculateOverallStreak(s, today).current;
+          const body =
+            streak > 0
+              ? `Keep your ${streak}-day streak alive! ${summary.scheduled - summary.completed} mission(s) left today.`
+              : `Your daily missions are waiting. Aim to be 1% better today.`;
+          void showNativeNotification('LEVEL UP Reminder', body);
+          setState((prev) => ({
+            ...prev,
+            profile: { ...prev.profile, lastReminderSentDate: today },
+          }));
+        }
       }
-      // Check individual habit reminders
+
+      // Check individual habit reminders (deduplicated per habit/day/minute + schedule-aware)
       for (const h of s.habits) {
         if (
           !h.archived &&
           h.reminderEnabled &&
           h.reminderTime === nowTime &&
+          isHabitScheduledOnDate(h, today) &&
           !s.completions[completionKey(h.id, today)]?.completed
         ) {
-          void showNativeNotification('Time to LEVEL UP', `Time for "${h.title}" (${h.targetMinutes} min).`);
+          const dedupeKey = `${h.id}::${today}::${nowTime}`;
+          if (!sentHabitRemindersRef.current.has(dedupeKey)) {
+            sentHabitRemindersRef.current.add(dedupeKey);
+            void showNativeNotification(
+              'Time to LEVEL UP',
+              `Time for "${h.title}" (${h.targetMinutes} min).`
+            );
+          }
         }
       }
     };
-    const id = window.setInterval(checkReminder, 45_000);
+    const id = window.setInterval(checkReminder, 30_000);
     return () => window.clearInterval(id);
-  }, [state.profile.notificationsEnabled, state.profile.onboardingCompleted]);
+  }, [isHydrated, state.profile.notificationsEnabled, state.profile.onboardingCompleted]);
 
-  // Focus timer completion handler
+  // Focus timer completion handler (idempotent & double-completion proof!)
   const handleTimerFinished = useCallback(
     (snapshot: AppState['timer']) => {
-      const today = getTodayKey();
+      if (!snapshot.isRunning || snapshot.endTimestamp === null) return;
+      const dedupeKey = buildTimerDedupeKey(snapshot);
+      if (completedTimerKeysRef.current.has(dedupeKey)) return;
+      completedTimerKeysRef.current.add(dedupeKey);
+
+      const expectedEnd = snapshot.endTimestamp;
+      const completedDate = getCompletedTimerDateKey(snapshot, getTodayKey());
+      const anchorToday = getTodayKey();
       const mins = Math.max(1, Math.round(snapshot.durationSeconds / 60));
       const isFocus = snapshot.phase === 'focus';
 
-      if (stateRef.current.profile.soundEnabled) playChime('timer');
-      vibrate([40, 60, 40]);
+      void cancelFocusTimerNotification();
 
-      if (
-        isNotificationSupported() &&
-        Notification.permission === 'granted' &&
-        stateRef.current.profile.notificationsEnabled
-      ) {
-        void showNativeNotification(
-          isFocus ? 'Focus session complete!' : 'Break finished!',
-          isFocus
-            ? `Great work! You focused for ${mins} minutes.`
-            : 'Ready to dive back into your next focus session?'
-        );
-      }
+      let didApply = false;
+      let linkedSkillName: string | undefined;
+      let linkedHabitTitle: string | undefined;
 
-      if (isFocus) {
-        const skill = snapshot.linkedSkillId
-          ? stateRef.current.skills.find((k) => k.id === snapshot.linkedSkillId)
-          : undefined;
-        const habit = snapshot.linkedHabitId
-          ? stateRef.current.habits.find((h) => h.id === snapshot.linkedHabitId)
-          : undefined;
+      setState((prev) => {
+        // Double-check inside updater so concurrent events can never record twice
+        if (!prev.timer.isRunning || prev.timer.endTimestamp !== expectedEnd) {
+          return prev;
+        }
+        if (prev.xpLedger.some((tx) => tx.dedupeKey === dedupeKey)) {
+          return {
+            ...prev,
+            timer: createResetTimer(prev.timer),
+          };
+        }
+        didApply = true;
 
-        const sessionId = makeId('ses');
-        setState((prev) => {
+        if (isFocus) {
+          const skill = prev.timer.linkedSkillId
+            ? prev.skills.find((k) => k.id === prev.timer.linkedSkillId)
+            : undefined;
+          const habit = prev.timer.linkedHabitId
+            ? prev.habits.find((h) => h.id === prev.timer.linkedHabitId)
+            : undefined;
+          linkedSkillName = skill?.name;
+          linkedHabitTitle = habit?.title;
+
+          const sessionId = makeId('ses');
           const newSession = {
             id: sessionId,
             skillId: skill?.id,
             habitId: habit?.id,
-            date: today,
+            date: completedDate,
             minutes: mins,
             note: skill
               ? `Focus timer: ${skill.name}`
@@ -500,57 +592,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ? `Focus timer: ${habit.title}`
               : 'Deep focus session',
             source: 'timer' as const,
-            createdAt: new Date().toISOString(),
+            createdAt: new Date(expectedEnd).toISOString(),
           };
           const completions = { ...prev.completions };
           let ledger = [...prev.xpLedger];
 
-          // Award focus session XP (unique per session id)
+          // Award focus session XP using endTimestamp-based dedupe key
           ledger = appendUniqueXp(
             ledger,
-            `focus::${sessionId}`,
+            dedupeKey,
             XP_REWARDS.FOCUS_SESSION,
             'focus',
             `Focus session (${mins}m)`,
-            today
+            completedDate
           ).ledger;
 
-          // If linked to habit, update minutes & auto-mark completed if not already
           if (habit) {
-            const key = completionKey(habit.id, today);
+            const key = completionKey(habit.id, completedDate);
             const existing = completions[key];
             completions[key] = {
               habitId: habit.id,
-              date: today,
+              date: completedDate,
               completed: true,
               minutesSpent: (existing?.minutesSpent ?? 0) + mins,
-              completedAt: new Date().toISOString(),
+              completedAt: new Date(expectedEnd).toISOString(),
             };
             ledger = appendUniqueXp(
               ledger,
-              `habit::${habit.id}::${today}`,
+              `habit::${habit.id}::${completedDate}`,
               habit.xpReward,
               'habit',
               habit.title,
-              today
+              completedDate
             ).ledger;
           }
 
-          // Advance Pomodoro cycle
-          const nextRound =
-            snapshot.mode === 'pomodoro' ? snapshot.pomodoroRound + 1 : snapshot.pomodoroRound;
-          const nextPhase =
-            snapshot.mode === 'pomodoro'
-              ? snapshot.pomodoroRound % 4 === 0
-                ? 'long_break'
-                : 'short_break'
-              : 'focus';
-          const nextDuration =
-            snapshot.mode === 'pomodoro'
-              ? nextPhase === 'long_break'
-                ? 15 * 60
-                : 5 * 60
-              : snapshot.customMinutes * 60;
+          const { nextPhase, nextRound } = getNextPhaseAfterFocus(
+            prev.timer.mode,
+            prev.timer.pomodoroRound
+          );
+          const nextDuration = getTimerPhaseDurationSeconds(
+            prev.timer.mode,
+            nextPhase,
+            prev.timer.customMinutes
+          );
 
           const baseNext: AppState = {
             ...prev,
@@ -567,54 +652,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               remainingSeconds: nextDuration,
             },
           };
-          return evaluateAchievementsAndBonuses(baseNext, today).nextState;
-        });
+          return evaluateAchievementsAndBonuses(baseNext, completedDate, anchorToday).nextState;
+        }
 
-        setTimerSummary({
-          minutes: mins,
-          phase: 'focus',
-          linkedSkillName: skill?.name,
-          linkedHabitTitle: habit?.title,
-          xpEarned: XP_REWARDS.FOCUS_SESSION,
-        });
-      } else {
-        setState((prev) => ({
+        const focusDuration = getTimerPhaseDurationSeconds(
+          prev.timer.mode,
+          'focus',
+          prev.timer.customMinutes
+        );
+        return {
           ...prev,
           timer: {
             ...prev.timer,
             phase: 'focus',
             isRunning: false,
             endTimestamp: null,
-            durationSeconds: prev.timer.mode === 'pomodoro' ? 25 * 60 : prev.timer.customMinutes * 60,
-            remainingSeconds: prev.timer.mode === 'pomodoro' ? 25 * 60 : prev.timer.customMinutes * 60,
+            durationSeconds: focusDuration,
+            remainingSeconds: focusDuration,
           },
-        }));
-        pushToast({
-          kind: 'info',
-          title: 'Break complete',
-          subtitle: 'Ready for your next focus session.',
-        });
-      }
+        };
+      });
+
+      window.setTimeout(() => {
+        if (!didApply) return;
+        if (stateRef.current.profile.soundEnabled) playChime('timer');
+        vibrate([40, 60, 40]);
+        void triggerNativeHaptic('success');
+
+        if (
+          !isNativePlatform() &&
+          isNotificationSupported() &&
+          Notification.permission === 'granted' &&
+          stateRef.current.profile.notificationsEnabled
+        ) {
+          void showNativeNotification(
+            isFocus ? 'Focus session complete!' : 'Break finished!',
+            isFocus
+              ? `Great work! You focused for ${mins} minutes.`
+              : 'Ready to dive back into your next focus session?'
+          );
+        }
+
+        if (isFocus) {
+          setTimerSummary({
+            minutes: mins,
+            phase: 'focus',
+            linkedSkillName,
+            linkedHabitTitle,
+            xpEarned: XP_REWARDS.FOCUS_SESSION,
+          });
+        } else {
+          pushToast({
+            kind: 'info',
+            title: 'Break complete',
+            subtitle: 'Ready for your next focus session.',
+          });
+        }
+      }, 0);
     },
     [pushToast]
   );
 
-  // Wall-clock accurate timer ticker (works across mobile backgrounding!)
+  // Wall-clock accurate timer ticker (runs after hydration to catch timers finished while closed!)
   useEffect(() => {
-    if (!state.timer.isRunning || !state.timer.endTimestamp) return;
+    if (!isHydrated || !state.timer.isRunning || state.timer.endTimestamp === null) return;
     const tick = () => {
-      const end = stateRef.current.timer.endTimestamp;
-      if (!end || !stateRef.current.timer.isRunning) return;
-      const rem = Math.max(0, Math.round((end - Date.now()) / 1000));
-      if (rem <= 0) {
-        handleTimerFinished(stateRef.current.timer);
-      } else if (rem !== stateRef.current.timer.remainingSeconds) {
-        setState((prev) => ({
-          ...prev,
-          timer: { ...prev.timer, remainingSeconds: rem },
-        }));
+      const current = stateRef.current.timer;
+      if (!current.isRunning || current.endTimestamp === null) return;
+      if (isTimerExpired(current, Date.now())) {
+        handleTimerFinished(current);
+      } else {
+        const rem = computeRemainingSeconds(current, Date.now());
+        if (rem !== current.remainingSeconds) {
+          setState((prev) => ({
+            ...prev,
+            timer: { ...prev.timer, remainingSeconds: rem },
+          }));
+        }
       }
     };
+    tick();
     const id = window.setInterval(tick, 500);
     window.addEventListener('visibilitychange', tick);
     window.addEventListener('focus', tick);
@@ -623,9 +740,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('visibilitychange', tick);
       window.removeEventListener('focus', tick);
     };
-  }, [state.timer.isRunning, state.timer.endTimestamp, handleTimerFinished]);
+  }, [isHydrated, state.timer.isRunning, state.timer.endTimestamp, handleTimerFinished]);
 
   // --- ACTIONS ---
+
+  const stamp = () => new Date().toISOString();
 
   const completeOnboarding = useCallback(
     (payload: {
@@ -646,6 +765,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       setState((prev) => ({
         ...prev,
+        lastModified: stamp(),
         profile: {
           ...prev.profile,
           name: payload.name.trim() || 'Explorer',
@@ -674,6 +794,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     setState((prev) => ({
       ...prev,
+      lastModified: stamp(),
       profile: {
         ...prev.profile,
         name: prev.profile.name || 'Student',
@@ -687,6 +808,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const reopenOnboarding = useCallback(() => {
     setState((prev) => ({
       ...prev,
+      lastModified: stamp(),
       profile: { ...prev.profile, onboardingCompleted: false },
     }));
   }, []);
@@ -698,8 +820,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         id: makeId('hab'),
         createdDate: getTodayKey(),
         color: habit.color ?? CATEGORY_COLORS[habit.category],
+        archived: false,
       };
-      setState((prev) => ({ ...prev, habits: [...prev.habits, newHabit] }));
+      setState((prev) => ({
+        ...prev,
+        lastModified: stamp(),
+        habits: [...prev.habits, newHabit],
+      }));
       pushToast({ kind: 'success', title: 'Habit created', subtitle: newHabit.title });
     },
     [pushToast]
@@ -708,9 +835,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateHabit = useCallback((id: string, patch: Partial<Habit>) => {
     setState((prev) => ({
       ...prev,
+      lastModified: stamp(),
       habits: prev.habits.map((h) => (h.id === id ? { ...h, ...patch } : h)),
     }));
   }, []);
+
+  const archiveHabit = useCallback(
+    (id: string, archived = true) => {
+      setState((prev) => ({
+        ...prev,
+        lastModified: stamp(),
+        habits: prev.habits.map((h) => (h.id === id ? { ...h, archived } : h)),
+      }));
+      pushToast({
+        kind: 'info',
+        title: archived ? 'Habit archived' : 'Habit restored',
+        subtitle: archived
+          ? 'Hidden from today’s missions; history preserved.'
+          : 'Back in your active routine.',
+      });
+    },
+    [pushToast]
+  );
 
   const deleteHabit = useCallback(
     (id: string) => {
@@ -721,6 +867,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         return {
           ...prev,
+          lastModified: stamp(),
           habits: prev.habits.filter((h) => h.id !== id),
           completions,
         };
@@ -733,6 +880,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const toggleHabitCompletion = useCallback(
     (habitId: string, dateKey: string = getTodayKey(), minutesSpent?: number) => {
       let toastInfo: Omit<ToastMessage, 'id'> | null = null;
+      const anchorToday = getTodayKey();
       setState((prev) => {
         const habit = prev.habits.find((h) => h.id === habitId);
         if (!habit) return prev;
@@ -741,9 +889,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const completions = { ...prev.completions };
 
         if (existing?.completed) {
-          // Unchecking removes completion only; XP ledger stays protected against exploit cycling
           delete completions[key];
-          return { ...prev, completions };
+          return { ...prev, lastModified: stamp(), completions };
         }
 
         completions[key] = {
@@ -751,7 +898,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           date: dateKey,
           completed: true,
           minutesSpent: minutesSpent ?? habit.targetMinutes,
-          completedAt: new Date().toISOString(),
+          completedAt: stamp(),
         };
 
         const xpRes = appendUniqueXp(
@@ -765,17 +912,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const evaluated = evaluateAchievementsAndBonuses(
           { ...prev, completions, xpLedger: xpRes.ledger },
-          dateKey
+          dateKey,
+          anchorToday
         );
-
-        if (prev.profile.soundEnabled) playChime('complete');
-        vibrate(18);
-        void triggerNativeHaptic('success');
 
         if (evaluated.newAchievements.length > 0) {
           toastInfo = {
             kind: 'xp',
-            title: `Achievement Unlocked!`,
+            title: 'Achievement Unlocked!',
             subtitle: `${evaluated.newAchievements[0]}${evaluated.freezesEarned > 0 ? ' (+1 Streak Freeze)' : ''}`,
           };
         } else if (xpRes.added) {
@@ -798,9 +942,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         return evaluated.nextState;
       });
-      // Defer toast outside updater
       window.setTimeout(() => {
-        if (toastInfo) pushToast(toastInfo);
+        if (toastInfo) {
+          if (stateRef.current.profile.soundEnabled) playChime('complete');
+          vibrate(18);
+          void triggerNativeHaptic('success');
+          pushToast(toastInfo);
+        }
       }, 0);
     },
     [pushToast]
@@ -814,6 +962,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!existing) return prev;
         return {
           ...prev,
+          lastModified: stamp(),
           completions: {
             ...prev.completions,
             [key]: { ...existing, minutesSpent: Math.max(0, Math.round(minutes)) },
@@ -826,21 +975,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const toggleRestDay = useCallback(
     (dateKey: string, reason = 'Scheduled recovery') => {
+      let added = false;
       setState((prev) => {
         const restDays = { ...prev.restDays };
         if (restDays[dateKey]) {
           delete restDays[dateKey];
-          pushToast({ kind: 'info', title: 'Rest day removed' });
+          added = false;
         } else {
           restDays[dateKey] = reason;
-          pushToast({
-            kind: 'info',
-            title: 'Rest day saved',
-            subtitle: 'Your streak stays protected while you recharge.',
-          });
+          added = true;
         }
-        return { ...prev, restDays };
+        return { ...prev, lastModified: stamp(), restDays };
       });
+      window.setTimeout(() => {
+        pushToast(
+          added
+            ? {
+                kind: 'info',
+                title: 'Rest day saved',
+                subtitle: 'Your streak stays protected while you recharge.',
+              }
+            : { kind: 'info', title: 'Rest day removed' }
+        );
+      }, 0);
     },
     [pushToast]
   );
@@ -855,6 +1012,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         success = true;
         return {
           ...prev,
+          lastModified: stamp(),
           freezeUsedDates: { ...prev.freezeUsedDates, [dateKey]: true },
           profile: {
             ...prev.profile,
@@ -888,7 +1046,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .filter(Boolean)
           .map((title) => ({ id: makeId('mls'), title, completed: false })),
       };
-      setState((prev) => ({ ...prev, skills: [...prev.skills, newSkill] }));
+      setState((prev) => ({
+        ...prev,
+        lastModified: stamp(),
+        skills: [...prev.skills, newSkill],
+      }));
       pushToast({ kind: 'success', title: 'Skill added', subtitle: newSkill.name });
     },
     [pushToast]
@@ -897,6 +1059,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateSkill = useCallback((id: string, patch: Partial<Omit<Skill, 'milestones'>>) => {
     setState((prev) => ({
       ...prev,
+      lastModified: stamp(),
       skills: prev.skills.map((s) => (s.id === id ? { ...s, ...patch } : s)),
     }));
   }, []);
@@ -905,6 +1068,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (id: string) => {
       setState((prev) => ({
         ...prev,
+        lastModified: stamp(),
         skills: prev.skills.filter((s) => s.id !== id),
       }));
       pushToast({ kind: 'info', title: 'Skill removed' });
@@ -917,6 +1081,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!trimmed) return;
     setState((prev) => ({
       ...prev,
+      lastModified: stamp(),
       skills: prev.skills.map((s) =>
         s.id === skillId
           ? {
@@ -947,7 +1112,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               milestoneTitle = m.title;
               if (!m.completed) {
                 justCompleted = true;
-                return { ...m, completed: true, completedAt: new Date().toISOString() };
+                return { ...m, completed: true, completedAt: stamp() };
               }
               return { ...m, completed: false, completedAt: undefined };
             }),
@@ -964,19 +1129,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             today
           );
           ledger = res.ledger;
-          if (prev.profile.soundEnabled) playChime('complete');
-          vibrate(25);
           toastInfo = {
             kind: 'xp',
             title: res.added ? `+${XP_REWARDS.MILESTONE} XP` : 'Milestone completed',
             subtitle: milestoneTitle,
           };
         }
-        return evaluateAchievementsAndBonuses({ ...prev, skills, xpLedger: ledger }, today)
+        return evaluateAchievementsAndBonuses({ ...prev, skills, xpLedger: ledger }, today, today)
           .nextState;
       });
       window.setTimeout(() => {
-        if (toastInfo) pushToast(toastInfo);
+        if (toastInfo) {
+          if (stateRef.current.profile.soundEnabled) playChime('complete');
+          vibrate(25);
+          void triggerNativeHaptic('success');
+          pushToast(toastInfo);
+        }
       }, 0);
     },
     [pushToast]
@@ -985,6 +1153,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const deleteMilestone = useCallback((skillId: string, milestoneId: string) => {
     setState((prev) => ({
       ...prev,
+      lastModified: stamp(),
       skills: prev.skills.map((s) =>
         s.id === skillId
           ? { ...s, milestones: s.milestones.filter((m) => m.id !== milestoneId) }
@@ -1003,6 +1172,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       source?: 'manual' | 'timer';
     }) => {
       const date = payload.date ?? getTodayKey();
+      const anchorToday = getTodayKey();
       const mins = Math.max(1, Math.round(payload.minutes));
       const sessionId = makeId('ses');
       let toastInfo: Omit<ToastMessage, 'id'> | null = null;
@@ -1018,9 +1188,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           minutes: mins,
           note: payload.note.trim(),
           source: payload.source ?? 'manual',
-          createdAt: new Date().toISOString(),
+          createdAt: stamp(),
         };
-        // Scale XP moderately for longer sessions while preventing abuse
         const xpAmount = XP_REWARDS.SKILL_SESSION + (mins >= 60 ? 10 : mins >= 30 ? 5 : 0);
         const xpRes = appendUniqueXp(
           prev.xpLedger,
@@ -1030,12 +1199,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           skill ? `Practised ${skill.name} (${mins}m)` : `Learning session (${mins}m)`,
           date
         );
-        if (prev.profile.soundEnabled) playChime('complete');
-        vibrate(18);
-        void triggerNativeHaptic('success');
         const evaluated = evaluateAchievementsAndBonuses(
           { ...prev, sessions: [newSession, ...prev.sessions], xpLedger: xpRes.ledger },
-          date
+          date,
+          anchorToday
         );
         toastInfo = {
           kind: 'xp',
@@ -1047,7 +1214,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return evaluated.nextState;
       });
       window.setTimeout(() => {
-        if (toastInfo) pushToast(toastInfo);
+        if (toastInfo) {
+          if (stateRef.current.profile.soundEnabled) playChime('complete');
+          vibrate(18);
+          void triggerNativeHaptic('success');
+          pushToast(toastInfo);
+        }
       }, 0);
     },
     [pushToast]
@@ -1057,6 +1229,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (sessionId: string) => {
       setState((prev) => ({
         ...prev,
+        lastModified: stamp(),
         sessions: prev.sessions.filter((s) => s.id !== sessionId),
       }));
       pushToast({ kind: 'info', title: 'Session removed' });
@@ -1070,6 +1243,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const key = challengeStateKey(challenge.id, progress.periodKey);
       setState((prev) => ({
         ...prev,
+        lastModified: stamp(),
         challengeStates: {
           ...prev.challengeStates,
           [key]: {
@@ -1103,8 +1277,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           `Challenge: ${challenge.title}`,
           today
         );
-        if (prev.profile.soundEnabled) playChime('levelup');
-        vibrate([20, 40, 20]);
         toastInfo = {
           kind: 'xp',
           title: `+${challenge.xpReward} XP`,
@@ -1125,11 +1297,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               },
             },
           },
+          today,
           today
         ).nextState;
       });
       window.setTimeout(() => {
-        if (toastInfo) pushToast(toastInfo);
+        if (toastInfo) {
+          if (stateRef.current.profile.soundEnabled) playChime('levelup');
+          vibrate([20, 40, 20]);
+          void triggerNativeHaptic('success');
+          pushToast(toastInfo);
+        }
       }, 0);
     },
     [pushToast]
@@ -1144,6 +1322,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       date?: string;
     }) => {
       const date = payload.date ?? getTodayKey();
+      const anchorToday = getTodayKey();
       let xpAdded = false;
       setState((prev) => {
         const reflections = {
@@ -1154,7 +1333,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             wins: payload.wins,
             lesson: payload.lesson,
             tomorrowFocus: payload.tomorrowFocus,
-            updatedAt: new Date().toISOString(),
+            updatedAt: stamp(),
           },
         };
         const xpRes = appendUniqueXp(
@@ -1166,15 +1345,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           date
         );
         xpAdded = xpRes.added;
-        if (prev.profile.soundEnabled) playChime('complete');
-        vibrate(18);
-        void triggerNativeHaptic('success');
         return evaluateAchievementsAndBonuses(
           { ...prev, reflections, xpLedger: xpRes.ledger },
-          date
+          date,
+          anchorToday
         ).nextState;
       });
       window.setTimeout(() => {
+        if (stateRef.current.profile.soundEnabled) playChime('complete');
+        vibrate(18);
+        void triggerNativeHaptic('success');
         pushToast(
           xpAdded
             ? {
@@ -1194,25 +1374,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateProfile = useCallback((patch: Partial<UserProfile>) => {
-    setState((prev) => ({ ...prev, profile: { ...prev.profile, ...patch } }));
+    setState((prev) => ({
+      ...prev,
+      lastModified: stamp(),
+      profile: { ...prev.profile, ...patch },
+    }));
   }, []);
 
   const importBackup = useCallback(
     (json: string) => {
-      const next = parseBackupJson(json);
-      prevLevelRef.current = computeLevelInfo(getTotalXp(next)).level;
-      setState(next);
+      const next = parseBackupJson(json, getTodayKey());
+      const stamped = { ...next, lastModified: stamp() };
+      prevLevelRef.current = computeLevelInfo(getTotalXp(stamped)).level;
+      setState(stamped);
       pushToast({
         kind: 'success',
         title: 'Backup restored',
-        subtitle: 'All your habits, skills, and streaks are loaded.',
+        subtitle: 'Your habits, skills, streaks & reflections are loaded.',
       });
     },
     [pushToast]
   );
 
   const resetAllData = useCallback(() => {
-    const fresh = createInitialState();
+    const fresh = { ...createInitialState(), lastModified: stamp() };
+    void cancelFocusTimerNotification();
+    completedTimerKeysRef.current.clear();
     prevLevelRef.current = 1;
     setState(fresh);
     pushToast({ kind: 'info', title: 'All data cleared' });
@@ -1222,16 +1409,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setTimerConfig = useCallback((patch: Partial<AppState['timer']>) => {
     setState((prev) => {
+      if (prev.timer.isRunning) {
+        return prev; // Lock config while running to prevent mid-session drift/mismatch
+      }
       const next = { ...prev.timer, ...patch };
-      if (!prev.timer.isRunning && (patch.mode || patch.phase || patch.customMinutes !== undefined)) {
-        const secs =
-          next.mode === 'pomodoro'
-            ? next.phase === 'focus'
-              ? 25 * 60
-              : next.phase === 'short_break'
-              ? 5 * 60
-              : 15 * 60
-            : Math.max(1, next.customMinutes) * 60;
+      if (patch.mode || patch.phase || patch.customMinutes !== undefined) {
+        const secs = getTimerPhaseDurationSeconds(
+          next.mode,
+          next.phase,
+          next.customMinutes
+        );
         next.durationSeconds = secs;
         next.remainingSeconds = secs;
         next.endTimestamp = null;
@@ -1241,75 +1428,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const startTimer = useCallback(() => {
+    let scheduledTimer: AppState['timer'] | null = null;
     setState((prev) => {
-      const rem = prev.timer.remainingSeconds > 0 ? prev.timer.remainingSeconds : prev.timer.durationSeconds;
-      return {
-        ...prev,
-        timer: {
-          ...prev.timer,
-          isRunning: true,
-          remainingSeconds: rem,
-          endTimestamp: Date.now() + rem * 1000,
-        },
-      };
+      if (prev.timer.isRunning) return prev;
+      const started = createStartedTimer(prev.timer, Date.now());
+      scheduledTimer = started;
+      return { ...prev, timer: started };
     });
+    window.setTimeout(() => {
+      const t = scheduledTimer;
+      if (t && t.endTimestamp) {
+        void scheduleFocusTimerNotification(
+          t.endTimestamp,
+          t.phase,
+          Math.max(1, Math.round(t.durationSeconds / 60))
+        );
+      }
+    }, 0);
   }, []);
 
   const pauseTimer = useCallback(() => {
     setState((prev) => {
-      const rem = prev.timer.endTimestamp
-        ? Math.max(0, Math.round((prev.timer.endTimestamp - Date.now()) / 1000))
-        : prev.timer.remainingSeconds;
-      return {
-        ...prev,
-        timer: {
-          ...prev.timer,
-          isRunning: false,
-          remainingSeconds: rem,
-          endTimestamp: null,
-        },
-      };
+      if (!prev.timer.isRunning) return prev;
+      return { ...prev, timer: createPausedTimer(prev.timer, Date.now()) };
     });
+    void cancelFocusTimerNotification();
   }, []);
 
   const resetTimer = useCallback(() => {
     setState((prev) => ({
       ...prev,
-      timer: {
-        ...prev.timer,
-        isRunning: false,
-        endTimestamp: null,
-        remainingSeconds: prev.timer.durationSeconds,
-      },
+      timer: createResetTimer(prev.timer),
     }));
+    void cancelFocusTimerNotification();
   }, []);
 
   const skipTimerPhase = useCallback(() => {
-    setState((prev) => {
-      const nextPhase = prev.timer.phase === 'focus' ? 'short_break' : 'focus';
-      const secs =
-        prev.timer.mode === 'pomodoro'
-          ? nextPhase === 'focus'
-            ? 25 * 60
-            : 5 * 60
-          : Math.max(1, prev.timer.customMinutes) * 60;
-      return {
-        ...prev,
-        timer: {
-          ...prev.timer,
-          phase: nextPhase,
-          isRunning: false,
-          endTimestamp: null,
-          durationSeconds: secs,
-          remainingSeconds: secs,
-        },
-      };
-    });
+    setState((prev) => ({
+      ...prev,
+      timer: createSkippedTimer(prev.timer),
+    }));
+    void cancelFocusTimerNotification();
   }, []);
 
   const value = useMemo<AppContextValue>(
     () => ({
       state,
+      isHydrated,
       todayKey,
       totalXp,
       levelInfo,
@@ -1329,6 +1494,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reopenOnboarding,
       addHabit,
       updateHabit,
+      archiveHabit,
       deleteHabit,
       toggleHabitCompletion,
       updateHabitMinutes,
@@ -1358,6 +1524,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       state,
+      isHydrated,
       todayKey,
       totalXp,
       levelInfo,
@@ -1375,6 +1542,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reopenOnboarding,
       addHabit,
       updateHabit,
+      archiveHabit,
       deleteHabit,
       toggleHabitCompletion,
       updateHabitMinutes,
@@ -1401,9 +1569,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       skipTimerPhase,
     ]
   );
-
-  // Keep reference clean for unused export check
-  void ALL_CHALLENGES;
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

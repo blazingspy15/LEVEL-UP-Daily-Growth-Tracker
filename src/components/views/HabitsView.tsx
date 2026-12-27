@@ -13,6 +13,8 @@ import {
   Bell,
   Coffee,
   History,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
 import { CATEGORY_COLORS, HABIT_CATEGORIES } from '../../lib/constants';
 import {
@@ -32,6 +34,7 @@ import {
 import { useApp } from '../../store/AppContext';
 import type { Habit, HabitCategory, ScheduleType } from '../../types';
 import { Modal } from '../ui/Modal';
+import { ConfirmModal } from '../ui/ConfirmModal';
 
 interface HabitsViewProps {
   externalCreateOpen: boolean;
@@ -47,6 +50,7 @@ export function HabitsView({
     todayKey,
     addHabit,
     updateHabit,
+    archiveHabit,
     deleteHabit,
     toggleHabitCompletion,
     toggleRestDay,
@@ -54,9 +58,11 @@ export function HabitsView({
 
   const [mode, setMode] = useState<'list' | 'calendar'>('list');
   const [selectedCategory, setSelectedCategory] = useState<HabitCategory | 'All'>('All');
+  const [showArchived, setShowArchived] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
   const [historyHabit, setHistoryHabit] = useState<Habit | null>(null);
+  const [confirmDeleteHabit, setConfirmDeleteHabit] = useState<Habit | null>(null);
 
   // Calendar month state
   const now = new Date();
@@ -159,6 +165,11 @@ export function HabitsView({
         (h) => !h.archived && (selectedCategory === 'All' || h.category === selectedCategory)
       ),
     [state.habits, selectedCategory]
+  );
+
+  const archivedHabits = useMemo(
+    () => state.habits.filter((h) => h.archived),
+    [state.habits]
   );
 
   const monthGrid = useMemo(
@@ -302,6 +313,7 @@ export function HabitsView({
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-400">
                             <Flame className="h-3 w-3" />
                             {streak.current}
+                            {streak.unit}
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted">
@@ -342,7 +354,8 @@ export function HabitsView({
                         <span>
                           Best:{' '}
                           <strong className="font-mono text-ink">
-                            {streak.longest}d
+                            {streak.longest}
+                            {streak.unit}
                           </strong>
                         </span>
                         <span className="font-mono font-semibold text-accent">
@@ -352,26 +365,30 @@ export function HabitsView({
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => setHistoryHabit(habit)}
-                          aria-label="View history"
-                          className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-ink"
+                          aria-label={`View history for ${habit.title}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-ink"
                         >
                           <History className="h-4 w-4" />
                         </button>
                         <button
                           onClick={() => openEdit(habit)}
-                          aria-label="Edit habit"
-                          className="rounded-lg p-1.5 text-muted hover:bg-elevated hover:text-ink"
+                          aria-label={`Edit ${habit.title}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-ink"
                         >
                           <Edit3 className="h-4 w-4" />
                         </button>
                         <button
-                          onClick={() => {
-                            if (window.confirm(`Delete "${habit.title}"?`)) {
-                              deleteHabit(habit.id);
-                            }
-                          }}
-                          aria-label="Delete habit"
-                          className="rounded-lg p-1.5 text-muted hover:bg-rose-500/15 hover:text-rose-400"
+                          onClick={() => archiveHabit(habit.id, true)}
+                          aria-label={`Archive ${habit.title}`}
+                          title="Archive (keeps history)"
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-amber-500/15 hover:text-amber-400"
+                        >
+                          <Archive className="h-4 w-4" />
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteHabit(habit)}
+                          aria-label={`Delete ${habit.title}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-rose-500/15 hover:text-rose-400"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -380,6 +397,54 @@ export function HabitsView({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Archived habits collapsible section */}
+          {archivedHabits.length > 0 && (
+            <div className="mt-2 rounded-3xl border border-line bg-surface/60 p-4">
+              <button
+                onClick={() => setShowArchived((v) => !v)}
+                className="flex w-full items-center justify-between text-xs font-bold uppercase tracking-wider text-muted"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Archive className="h-3.5 w-3.5" />
+                  Archived ({archivedHabits.length})
+                </span>
+                <span>{showArchived ? 'Hide' : 'Show'}</span>
+              </button>
+              {showArchived && (
+                <div className="mt-3 flex flex-col gap-2">
+                  {archivedHabits.map((h) => (
+                    <div
+                      key={h.id}
+                      className="flex items-center justify-between rounded-2xl border border-line bg-elevated/50 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-ink/80">{h.title}</p>
+                        <p className="text-[10px] text-faint">{h.category} · Paused</p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => archiveHabit(h.id, false)}
+                          aria-label={`Restore ${h.title}`}
+                          className="inline-flex items-center gap-1 rounded-xl bg-accent-soft px-2.5 py-1.5 text-[11px] font-bold text-accent"
+                        >
+                          <ArchiveRestore className="h-3.5 w-3.5" />
+                          Restore
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteHabit(h)}
+                          aria-label={`Delete ${h.title}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-faint hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </>
@@ -706,9 +771,12 @@ export function HabitsView({
               )}
               <button
                 type="button"
+                role="switch"
+                aria-checked={reminderEnabled}
+                aria-label="Toggle habit reminder"
                 onClick={() => setReminderEnabled((v) => !v)}
                 className={`relative h-6 w-11 rounded-full transition ${
-                  reminderEnabled ? 'bg-accent' : 'bg-ink/20'
+                  reminderEnabled ? 'bg-accent' : 'bg-zinc-300 dark:bg-zinc-700'
                 }`}
               >
                 <span
@@ -758,13 +826,15 @@ export function HabitsView({
               <div className="grid grid-cols-3 gap-2.5 text-center">
                 <div className="rounded-2xl border border-line bg-elevated p-3">
                   <p className="font-mono text-lg font-extrabold text-amber-400">
-                    {streak.current}d
+                    {streak.current}
+                    {streak.unit}
                   </p>
                   <p className="text-[10px] font-bold uppercase text-muted">Current</p>
                 </div>
                 <div className="rounded-2xl border border-line bg-elevated p-3">
                   <p className="font-mono text-lg font-extrabold text-ink">
-                    {streak.longest}d
+                    {streak.longest}
+                    {streak.unit}
                   </p>
                   <p className="text-[10px] font-bold uppercase text-muted">Longest</p>
                 </div>
@@ -806,6 +876,21 @@ export function HabitsView({
           );
         })()}
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteHabit)}
+        title="Delete habit?"
+        message={`Delete "${confirmDeleteHabit?.title ?? ''}" and its completion history? Consider archiving instead if you want to keep past records.`}
+        confirmLabel="Delete"
+        destructive
+        onCancel={() => setConfirmDeleteHabit(null)}
+        onConfirm={() => {
+          if (confirmDeleteHabit) {
+            deleteHabit(confirmDeleteHabit.id);
+          }
+          setConfirmDeleteHabit(null);
+        }}
+      />
     </div>
   );
 }

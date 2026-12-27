@@ -184,6 +184,7 @@ export interface FocusTimerState {
 
 export interface AppState {
   version: number;
+  lastModified?: string; // ISO timestamp for safe local/native hydration comparison
   profile: UserProfile;
   habits: Habit[];
   completions: Record<string, HabitCompletion>; // key: `${habitId}::${date}`

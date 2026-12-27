@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
+import { RefreshCw } from 'lucide-react';
 import { AppProvider, useApp } from './store/AppContext';
 import { BottomNav } from './components/layout/BottomNav';
 import { OnboardingFlow } from './components/onboarding/OnboardingFlow';
@@ -19,6 +20,7 @@ import type { TabId } from './types';
 function AppShell() {
   const {
     state,
+    isHydrated,
     storageError,
     timerOpen,
     setTimerOpen,
@@ -32,13 +34,24 @@ function AppShell() {
   const [progressSubTab, setProgressSubTab] = useState<string | undefined>(undefined);
   const [openHabitCreate, setOpenHabitCreate] = useState(false);
   const [quickLogSkillId, setQuickLogSkillId] = useState<string | null>(null);
+  const [swUpdateReg, setSwUpdateReg] = useState<ServiceWorkerRegistration | null>(null);
 
   useEffect(() => {
     const id = window.setTimeout(() => {
       setShowSplash(false);
       void hideNativeSplash();
-    }, 620);
+    }, 550);
     return () => window.clearTimeout(id);
+  }, []);
+
+  // Listen for PWA Service Worker update available
+  useEffect(() => {
+    const onSwUpdate = (e: Event) => {
+      const reg = (e as CustomEvent<ServiceWorkerRegistration>).detail;
+      if (reg) setSwUpdateReg(reg);
+    };
+    window.addEventListener('levelup-sw-update', onSwUpdate);
+    return () => window.removeEventListener('levelup-sw-update', onSwUpdate);
   }, []);
 
   // Android hardware back button & resume handling
@@ -87,6 +100,12 @@ function AppShell() {
     activeTab,
   ]);
 
+  const handleApplySwUpdate = () => {
+    swUpdateReg?.waiting?.postMessage({ type: 'SKIP_WAITING' });
+    setSwUpdateReg(null);
+    window.location.reload();
+  };
+
   const handleNavigate = (tab: TabId, subTab?: string) => {
     if (tab === 'progress') setProgressSubTab(subTab);
     setActiveTab(tab);
@@ -100,24 +119,46 @@ function AppShell() {
 
   const handleQuickLogSkill = (skillId?: string) => {
     setActiveTab('skills');
-    if (skillId) setQuickLogSkillId(skillId);
+    if (skillId) {
+      setQuickLogSkillId(skillId);
+    } else if (state.skills.length > 0) {
+      setQuickLogSkillId(state.skills[0].id);
+    }
   };
+
+  const keepSplash = showSplash || !isHydrated;
 
   return (
     <>
-      <AnimatePresence>{showSplash && <SplashScreen />}</AnimatePresence>
+      <AnimatePresence>{keepSplash && <SplashScreen />}</AnimatePresence>
 
-      {!state.profile.onboardingCompleted ? (
+      {!isHydrated ? null : !state.profile.onboardingCompleted ? (
         <OnboardingFlow />
       ) : (
-        <div className="min-h-[100dvh] bg-bg text-ink subtle-grid-bg">
+        <div className="min-h-[100dvh] overflow-x-clip bg-bg text-ink subtle-grid-bg">
           {storageError && (
-            <div className="mx-auto max-w-lg bg-amber-500/20 px-4 py-2 text-center text-xs font-semibold text-amber-300">
+            <div
+              role="alert"
+              className="mx-auto max-w-lg bg-amber-500/20 px-4 py-2 text-center text-xs font-semibold text-amber-300"
+            >
               {storageError}
             </div>
           )}
 
-          <main className="mx-auto min-h-[100dvh] max-w-lg px-4 pt-3 safe-top">
+          {swUpdateReg && (
+            <div className="mx-auto flex max-w-lg items-center justify-between gap-2 bg-accent-soft px-4 py-2 text-xs font-semibold text-ink">
+              <span>New version of LEVEL UP available.</span>
+              <button
+                onClick={handleApplySwUpdate}
+                className="inline-flex items-center gap-1 rounded-full bg-accent px-3 py-1 text-[11px] font-bold text-accent-ink"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Update
+              </button>
+            </div>
+          )}
+
+          <main className="mx-auto min-h-[100dvh] max-w-lg px-4 pt-3 pb-[env(safe-area-inset-bottom)] safe-top">
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeTab}
@@ -176,8 +217,10 @@ function AppShell() {
 
 export default function App() {
   return (
-    <AppProvider>
-      <AppShell />
-    </AppProvider>
+    <MotionConfig reducedMotion="user">
+      <AppProvider>
+        <AppShell />
+      </AppProvider>
+    </MotionConfig>
   );
 }

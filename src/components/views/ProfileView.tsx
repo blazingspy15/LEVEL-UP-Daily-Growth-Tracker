@@ -32,6 +32,7 @@ import { exportBackupJson } from '../../lib/storage';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { useApp } from '../../store/AppContext';
 import { Modal } from '../ui/Modal';
+import { ConfirmModal } from '../ui/ConfirmModal';
 
 export function ProfileView() {
   const {
@@ -49,6 +50,7 @@ export function ProfileView() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [notifPerm, setNotifPerm] = useState<'granted' | 'denied' | 'prompt' | 'unsupported'>('prompt');
 
   useEffect(() => {
@@ -113,13 +115,19 @@ export function ProfileView() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (file.size > 5 * 1024 * 1024) {
+        throw new Error('Backup file is larger than 5 MB.');
+      }
       const text = await file.text();
       importBackup(text);
-    } catch {
+    } catch (err) {
       pushToast({
         kind: 'warning',
         title: 'Import failed',
-        subtitle: 'Please choose a valid LEVEL UP JSON backup.',
+        subtitle:
+          err instanceof Error
+            ? err.message
+            : 'Please choose a valid LEVEL UP JSON backup.',
       });
     }
     e.target.value = '';
@@ -305,11 +313,14 @@ export function ProfileView() {
               Completion Sounds
             </span>
             <button
+              role="switch"
+              aria-checked={state.profile.soundEnabled}
+              aria-label="Toggle completion sounds"
               onClick={() =>
                 updateProfile({ soundEnabled: !state.profile.soundEnabled })
               }
               className={`relative h-6 w-11 rounded-full transition ${
-                state.profile.soundEnabled ? 'bg-accent' : 'bg-ink/20'
+                state.profile.soundEnabled ? 'bg-accent' : 'bg-zinc-300 dark:bg-zinc-700'
               }`}
             >
               <span
@@ -410,9 +421,12 @@ export function ProfileView() {
             </p>
           </div>
           <button
+            role="switch"
+            aria-checked={state.profile.notificationsEnabled}
+            aria-label="Toggle reminders and notifications"
             onClick={handleToggleNotifications}
             className={`relative h-6 w-11 rounded-full transition ${
-              state.profile.notificationsEnabled ? 'bg-accent' : 'bg-ink/20'
+              state.profile.notificationsEnabled ? 'bg-accent' : 'bg-zinc-300 dark:bg-zinc-700'
             }`}
           >
             <span
@@ -456,6 +470,12 @@ export function ProfileView() {
           })}
         </div>
 
+        <p className="mt-2.5 text-[11px] leading-relaxed text-faint">
+          {isNativePlatform()
+            ? 'On Android, reminders are scheduled natively using local alarms and respect each habit’s custom days. Some devices may delay alarms under aggressive battery saver modes.'
+            : 'Web browser limitation: browser reminders only fire while this tab is open. For reliable background alarms, install the LEVEL UP Android app.'}
+        </p>
+
         {notifPerm === 'granted' && (
           <button
             onClick={() =>
@@ -473,20 +493,25 @@ export function ProfileView() {
         )}
       </section>
 
-      {/* Cloud Sync Readiness */}
+      {/* Cloud Sync Status (Clearly labeled optional & incomplete) */}
       <section className="rounded-3xl border border-line bg-surface p-4">
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400">
             <Cloud className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-bold text-ink">
-              {isSupabaseConfigured ? 'Supabase Connected' : 'Local-First Storage Active'}
-            </p>
-            <p className="mt-0.5 text-xs text-muted">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-bold text-ink">
+                Local-First Storage Active
+              </p>
+              <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] font-bold text-muted">
+                Cloud Sync: Planned
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
               {isSupabaseConfigured
-                ? 'Cloud sync credentials detected.'
-                : 'Your data persists automatically on this device. Add VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY to enable cloud sync with supabase/schema.sql.'}
+                ? 'Supabase keys are configured, but automatic cloud sync and sign-in are not yet enabled in v1.1.0. Your data stays safely stored on this device.'
+                : 'No account required — everything is stored locally on your device (with native Android SharedPreferences backup). Supabase schema is included for a future optional cloud sync update.'}
             </p>
           </div>
         </div>
@@ -530,15 +555,7 @@ export function ProfileView() {
             Setup Wizard
           </button>
           <button
-            onClick={() => {
-              if (
-                window.confirm(
-                  'Reset ALL habits, skills, streaks, and XP? Consider exporting a JSON backup first.'
-                )
-              ) {
-                resetAllData();
-              }
-            }}
+            onClick={() => setResetConfirmOpen(true)}
             className="flex items-center justify-center gap-1.5 rounded-2xl border border-rose-500/25 bg-rose-500/10 py-2.5 text-xs font-semibold text-rose-400"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -633,6 +650,19 @@ export function ProfileView() {
           />
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={resetConfirmOpen}
+        title="Reset all data?"
+        message="This permanently clears all habits, skills, streaks, reflections, and XP on this device. Export a JSON backup first if you want to keep your progress."
+        confirmLabel="Reset Everything"
+        destructive
+        onCancel={() => setResetConfirmOpen(false)}
+        onConfirm={() => {
+          resetAllData();
+          setResetConfirmOpen(false);
+        }}
+      />
     </div>
   );
 }

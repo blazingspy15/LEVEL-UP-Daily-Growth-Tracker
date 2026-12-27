@@ -2,6 +2,24 @@ import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
 
+// Reference-counted body scroll lock prevents stuck `overflow: hidden`
+// when multiple modals open/close or transition rapidly on mobile.
+let activeModalLockCount = 0;
+
+function lockBodyScroll() {
+  activeModalLockCount += 1;
+  if (activeModalLockCount === 1) {
+    document.body.style.overflow = 'hidden';
+  }
+}
+
+function unlockBodyScroll() {
+  activeModalLockCount = Math.max(0, activeModalLockCount - 1);
+  if (activeModalLockCount === 0) {
+    document.body.style.overflow = '';
+  }
+}
+
 interface ModalProps {
   open: boolean;
   onClose: () => void;
@@ -24,11 +42,10 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    lockBodyScroll();
     window.addEventListener('keydown', onKey);
     return () => {
-      document.body.style.overflow = prev;
+      unlockBodyScroll();
       window.removeEventListener('keydown', onKey);
     };
   }, [open, onClose]);
@@ -57,14 +74,14 @@ export function Modal({
             className={
               fullScreen
                 ? 'relative z-10 flex h-[100dvh] w-full max-w-lg flex-col bg-bg text-ink safe-top safe-bottom'
-                : 'relative z-10 flex max-h-[90dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-surface text-ink shadow-card sm:rounded-3xl'
+                : 'relative z-10 flex max-h-[88dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-surface text-ink shadow-card sm:rounded-3xl'
             }
           >
             {!fullScreen && (
-              <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-ink/15 sm:hidden" />
+              <div className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-ink/15 sm:hidden" />
             )}
             {(title || subtitle) && (
-              <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+              <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
                 <div className="min-w-0">
                   {title && (
                     <h2 className="truncate text-lg font-bold tracking-tight text-ink">
@@ -84,7 +101,12 @@ export function Modal({
                 </button>
               </div>
             )}
-            <div className="flex-1 overflow-y-auto px-5 py-4 pb-8">{children}</div>
+            <div
+              className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-8"
+              style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorY: 'contain' }}
+            >
+              {children}
+            </div>
           </motion.div>
         </div>
       )}

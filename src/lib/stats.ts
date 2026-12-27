@@ -11,9 +11,11 @@ import {
   getDateRangeKeys,
   getLastNDaysKeys,
   getTodayKey,
+  getWeekEndKey,
   getWeekPeriodKey,
   getWeekStartKey,
   isHabitScheduledOnDate,
+  timestampToLocalDateKey,
 } from './dates';
 
 export function completionKey(habitId: string, dateKey: string): string {
@@ -34,16 +36,62 @@ export function getXpOnDate(state: AppState, dateKey: string): number {
     .reduce((sum, tx) => sum + tx.amount, 0);
 }
 
-export function getScheduledHabitsForDate(state: AppState, dateKey: string): Habit[] {
-  return state.habits.filter((h) => isHabitScheduledOnDate(h, dateKey));
-}
-
 export function isHabitCompletedOnDate(
   state: AppState,
   habitId: string,
   dateKey: string
 ): boolean {
   return Boolean(state.completions[completionKey(habitId, dateKey)]?.completed);
+}
+
+export function getWeeklyHabitCount(
+  state: AppState,
+  habitId: string,
+  refDateKey: string
+): number {
+  const start = getWeekStartKey(refDateKey, state.profile.weekStart);
+  const end = addDays(start, 6);
+  let count = 0;
+  for (const rec of Object.values(state.completions)) {
+    if (rec.habitId === habitId && rec.completed && rec.date >= start && rec.date <= end) {
+      count++;
+    }
+  }
+  return count;
+}
+
+export function getWeeklyHabitCountBeforeDate(
+  state: AppState,
+  habitId: string,
+  dateKey: string
+): number {
+  const start = getWeekStartKey(dateKey, state.profile.weekStart);
+  let count = 0;
+  for (const rec of Object.values(state.completions)) {
+    if (rec.habitId === habitId && rec.completed && rec.date >= start && rec.date < dateKey) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Determine whether a habit should be shown/counted in Today's Missions on `dateKey`.
+ * - Archived habits are ALWAYS excluded.
+ * - Daily & custom habits use `isHabitScheduledOnDate`.
+ * - Weekly habits are shown until their weeklyTarget is satisfied (OR if already completed on `dateKey`).
+ */
+export function getScheduledHabitsForDate(state: AppState, dateKey: string): Habit[] {
+  return state.habits.filter((h) => {
+    if (!isHabitScheduledOnDate(h, dateKey)) return false;
+    if (h.scheduleType === 'weekly') {
+      const doneOnDate = isHabitCompletedOnDate(state, h.id, dateKey);
+      if (doneOnDate) return true;
+      const doneBefore = getWeeklyHabitCountBeforeDate(state, h.id, dateKey);
+      return doneBefore < h.weeklyTarget;
+    }
+    return true;
+  });
 }
 
 export function getDayHabitSummary(
@@ -59,21 +107,40 @@ export function getDayHabitSummary(
 } {
   const isRestDay = Boolean(state.restDays[dateKey]);
   const isFrozen = Boolean(state.freezeUsedDates[dateKey]);
-  const scheduledHabits = getScheduledHabitsForDate(state, dateKey);
+  const activeHabits = getScheduledHabitsForDate(state, dateKey);
+
+  // For daily completion percentage, evaluate daily & custom habits + weekly habits
+  // that are still due or were completed on this day.
   let completed = 0;
+  let scheduled = 0;
   let habitMinutes = 0;
-  for (const h of scheduledHabits) {
+
+  for (const h of activeHabits) {
     const rec = state.completions[completionKey(h.id, dateKey)];
-    if (rec?.completed) {
-      completed++;
-      habitMinutes += rec.minutesSpent || h.targetMinutes;
+    const done = Boolean(rec?.completed);
+    if (h.scheduleType === 'weekly') {
+      // Weekly habits count toward today's ring if completed today OR if the user still
+      // has remaining quota this week and is not on a rest day.
+      if (done) {
+        scheduled++;
+        completed++;
+        habitMinutes += rec?.minutesSpent || h.targetMinutes;
+      } else if (!isRestDay) {
+        scheduled++;
+      }
+    } else {
+      scheduled++;
+      if (done) {
+        completed++;
+        habitMinutes += rec?.minutesSpent || h.targetMinutes;
+      }
     }
   }
+
   const sessionMinutes = state.sessions
     .filter((s) => s.date === dateKey)
     .reduce((sum, s) => sum + s.minutes, 0);
 
-  const scheduled = scheduledHabits.length;
   const percent =
     scheduled === 0 ? 0 : Math.min(100, Math.round((completed / scheduled) * 100));
 
@@ -85,6 +152,22 @@ export function getDayHabitSummary(
     isFrozen,
     minutesLogged: Math.max(habitMinutes, 0) + sessionMinutes,
   };
+}
+
+/**
+ * Determine whether a habit counts toward today's "all daily missions completed" bonus.
+ * Requires every daily/custom habit scheduled today to be done (weekly habits optional
+ * unless user also completes them; avoids blocking daily bonus with a 1x/week habit).
+ */
+export function areAllDailyMissionsDone(state: AppState, dateKey: string): boolean {
+  const dailyOrCustom = state.habits.filter(
+    (h) => !h.archived && h.scheduleType !== 'weekly' && isHabitScheduledOnDate(h, dateKey)
+  );
+  if (dailyOrCustom.length === 0) {
+    const summary = getDayHabitSummary(state, dateKey);
+    return summary.scheduled > 0 && summary.completed === summary.scheduled;
+  }
+  return dailyOrCustom.every((h) => isHabitCompletedOnDate(state, h.id, dateKey));
 }
 
 export function hasActivityOnDate(state: AppState, dateKey: string): boolean {
@@ -123,7 +206,7 @@ export function calculateOverallStreak(
 
   let current = 0;
   let guard = 0;
-  while (guard < 1500) {
+  while (guard < 1800) {
     if (allDates.has(cursor)) {
       current++;
       cursor = addDays(cursor, -1);
@@ -156,7 +239,7 @@ export function calculateOverallStreak(
         run++;
         if (run > longest) longest = run;
       } else if (restDates[d] || freezeDates[d]) {
-        // preserves run
+        // preserves run without adding active count
       } else {
         run = 0;
       }
@@ -178,11 +261,119 @@ export function calculateOverallStreak(
   };
 }
 
+function calculateWeeklyHabitStreak(
+  state: AppState,
+  habit: Habit,
+  todayKey: string
+): { current: number; longest: number; completionRate30d: number } {
+  const weekStartOf = (d: string) => getWeekStartKey(d, state.profile.weekStart);
+  const createdWeekStart = weekStartOf(habit.createdDate);
+  const currentWeekStart = weekStartOf(todayKey);
+
+  const countInWeek = (ws: string): { done: number; protectedDays: number; activeDays: number } => {
+    let done = 0;
+    let protectedDays = 0;
+    let activeDays = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(ws, i);
+      if (d < habit.createdDate || d > todayKey) continue;
+      if (state.restDays[d] || state.freezeUsedDates[d]) {
+        protectedDays++;
+      } else {
+        activeDays++;
+      }
+      if (isHabitCompletedOnDate(state, habit.id, d)) done++;
+    }
+    return { done, protectedDays, activeDays };
+  };
+
+  const isWeekSuccessful = (ws: string): 'met' | 'protected' | 'missed' => {
+    const info = countInWeek(ws);
+    if (info.done >= habit.weeklyTarget) return 'met';
+    // If every available day in the week was a rest/freeze day, preserve streak
+    if (info.activeDays === 0 && info.protectedDays > 0) return 'protected';
+    // If habit was created mid-week and target exceeded remaining days, pro-rate down
+    if (ws === createdWeekStart && info.done >= Math.min(habit.weeklyTarget, Math.max(1, info.activeDays))) {
+      return 'met';
+    }
+    return 'missed';
+  };
+
+  // Current streak (consecutive successful weeks; current week gets grace if still in progress)
+  let current = 0;
+  let cursorWeek = currentWeekStart;
+  const curStatus = isWeekSuccessful(currentWeekStart);
+  if (curStatus === 'met') {
+    current = 1;
+    cursorWeek = addDays(currentWeekStart, -7);
+  } else {
+    cursorWeek = addDays(currentWeekStart, -7);
+  }
+
+  let guard = 0;
+  while (guard < 260 && cursorWeek >= createdWeekStart) {
+    const st = isWeekSuccessful(cursorWeek);
+    if (st === 'met') {
+      current++;
+      cursorWeek = addDays(cursorWeek, -7);
+    } else if (st === 'protected') {
+      cursorWeek = addDays(cursorWeek, -7);
+    } else {
+      break;
+    }
+    guard++;
+  }
+
+  // Longest streak across all weeks
+  let longest = 0;
+  let run = 0;
+  let wk = createdWeekStart;
+  guard = 0;
+  while (guard < 260 && wk <= currentWeekStart) {
+    const st = isWeekSuccessful(wk);
+    if (st === 'met') {
+      run++;
+      if (run > longest) longest = run;
+    } else if (st === 'protected') {
+      // preserves run
+    } else {
+      run = 0;
+    }
+    wk = addDays(wk, 7);
+    guard++;
+  }
+
+  // 30-day completion rate vs pro-rated weekly target
+  const last30 = getLastNDaysKeys(30, todayKey);
+  let activeDays = 0;
+  let doneCount = 0;
+  for (const d of last30) {
+    if (d < habit.createdDate) continue;
+    if (state.restDays[d] || state.freezeUsedDates[d]) continue;
+    activeDays++;
+    if (isHabitCompletedOnDate(state, habit.id, d)) doneCount++;
+  }
+  const expected =
+    activeDays === 0 ? 0 : Math.max(1, Math.min(activeDays, Math.ceil((activeDays / 7) * habit.weeklyTarget)));
+
+  return {
+    current,
+    longest: Math.max(longest, current),
+    completionRate30d:
+      expected === 0 ? 0 : Math.min(100, Math.round((doneCount / expected) * 100)),
+  };
+}
+
 export function calculateHabitStreak(
   state: AppState,
   habit: Habit,
   todayKey: string = getTodayKey()
-): { current: number; longest: number; completionRate30d: number } {
+): { current: number; longest: number; completionRate30d: number; unit: 'd' | 'w' } {
+  if (habit.scheduleType === 'weekly') {
+    const res = calculateWeeklyHabitStreak(state, habit, todayKey);
+    return { ...res, unit: 'w' };
+  }
+
   const isDone = (d: string) => isHabitCompletedOnDate(state, habit.id, d);
 
   let current = 0;
@@ -205,14 +396,7 @@ export function calculateHabitStreak(
       guard++;
       continue;
     }
-    if (habit.scheduleType === 'weekly') {
-      if (isDone(cursor)) {
-        current++;
-        cursor = addDays(cursor, -1);
-      } else {
-        break;
-      }
-    } else if (isHabitScheduledOnDate(habit, cursor)) {
+    if (isHabitScheduledOnDate(habit, cursor)) {
       if (isDone(cursor)) {
         current++;
         cursor = addDays(cursor, -1);
@@ -231,14 +415,7 @@ export function calculateHabitStreak(
   let run = 0;
   for (const d of keys) {
     if (state.restDays[d] || state.freezeUsedDates[d]) continue;
-    if (habit.scheduleType === 'weekly') {
-      if (isDone(d)) {
-        run++;
-        if (run > longest) longest = run;
-      } else {
-        run = 0;
-      }
-    } else if (isHabitScheduledOnDate(habit, d)) {
+    if (isHabitScheduledOnDate(habit, d)) {
       if (isDone(d)) {
         run++;
         if (run > longest) longest = run;
@@ -248,13 +425,13 @@ export function calculateHabitStreak(
     }
   }
 
-  // 30-day rate
+  // 30-day rate (excluding rest/freeze days)
   const last30 = getLastNDaysKeys(30, todayKey);
   let scheduledCount = 0;
   let doneCount = 0;
   for (const d of last30) {
     if (d < habit.createdDate) continue;
-    if (state.restDays[d]) continue;
+    if (state.restDays[d] || state.freezeUsedDates[d]) continue;
     if (isHabitScheduledOnDate(habit, d)) {
       scheduledCount++;
       if (isDone(d)) doneCount++;
@@ -265,7 +442,8 @@ export function calculateHabitStreak(
     current,
     longest: Math.max(longest, current),
     completionRate30d:
-      scheduledCount === 0 ? 0 : Math.round((doneCount / scheduledCount) * 100),
+      scheduledCount === 0 ? 0 : Math.min(100, Math.round((doneCount / scheduledCount) * 100)),
+    unit: 'd',
   };
 }
 
@@ -328,18 +506,6 @@ export function getSkillStats(
   };
 }
 
-export function getWeeklyHabitCount(state: AppState, habitId: string, refDateKey: string): number {
-  const start = getWeekStartKey(refDateKey, state.profile.weekStart);
-  const end = addDays(start, 6);
-  let count = 0;
-  for (const rec of Object.values(state.completions)) {
-    if (rec.habitId === habitId && rec.completed && rec.date >= start && rec.date <= end) {
-      count++;
-    }
-  }
-  return count;
-}
-
 export interface HeatmapDay {
   date: string;
   count: number;
@@ -352,7 +518,7 @@ export interface HeatmapDay {
 
 export function buildHeatmapData(
   state: AppState,
-  days: number = 182,
+  days: number = 364,
   todayKey: string = getTodayKey()
 ): HeatmapDay[] {
   const keys = getLastNDaysKeys(days, todayKey);
@@ -394,9 +560,12 @@ export function getChallengeProgress(
       : getWeekPeriodKey(todayKey, state.profile.weekStart);
 
   const weekStart = getWeekStartKey(todayKey, state.profile.weekStart);
-  const weekEnd = addDays(weekStart, 6);
+  const weekEnd = getWeekEndKey(todayKey, state.profile.weekStart);
 
-  const minutesForCategory = (dateFilter: (d: string) => boolean, match: (cat: string, title: string) => boolean) => {
+  const habitMinutesForMatcher = (
+    dateFilter: (d: string) => boolean,
+    match: (cat: string, title: string) => boolean
+  ) => {
     let mins = 0;
     for (const c of Object.values(state.completions)) {
       if (!c.completed || !dateFilter(c.date)) continue;
@@ -405,6 +574,14 @@ export function getChallengeProgress(
         mins += c.minutesSpent || habit.targetMinutes;
       }
     }
+    return mins;
+  };
+
+  const sessionMinutesForMatcher = (
+    dateFilter: (d: string) => boolean,
+    match: (cat: string, title: string) => boolean
+  ) => {
+    let mins = 0;
     for (const s of state.sessions) {
       if (!dateFilter(s.date)) continue;
       const skill = s.skillId ? state.skills.find((k) => k.id === s.skillId) : undefined;
@@ -419,58 +596,64 @@ export function getChallengeProgress(
 
   let current = 0;
   switch (challenge.metric) {
-    case 'learn_minutes':
-      current = state.sessions
+    case 'learn_minutes': {
+      // Combine all learning sessions today + Education/Coding/learning habit completions
+      // (avoid double-counting timer sessions that were already linked to a habit).
+      const sessionMins = state.sessions
         .filter((s) => s.date === todayKey)
         .reduce((sum, s) => sum + s.minutes, 0);
-      current += minutesForCategory(
-        (d) => d === todayKey,
-        (cat, title) =>
-          cat === 'Education' ||
-          cat === 'Coding & Technology' ||
-          /learn|study|code|coding/i.test(title)
-      ) > 0
-        ? Math.max(
-            0,
-            Object.values(state.completions)
-              .filter((c) => c.completed && c.date === todayKey)
-              .reduce((sum, c) => {
-                const h = state.habits.find((x) => x.id === c.habitId);
-                if (!h) return sum;
-                if (
-                  h.category === 'Education' ||
-                  h.category === 'Coding & Technology' ||
-                  /learn|study|code|coding/i.test(h.title)
-                ) {
-                  return sum + (c.minutesSpent || h.targetMinutes);
-                }
-                return sum;
-              }, 0)
-          )
-        : 0;
-      break;
-    case 'reading_minutes':
-      current = minutesForCategory(
-        (d) => d === todayKey,
-        (cat, title) => cat === 'Reading' || /read|book/i.test(title)
+      const timerLinkedHabitIds = new Set(
+        state.sessions
+          .filter((s) => s.date === todayKey && s.habitId)
+          .map((s) => s.habitId as string)
       );
+      const habitMins = Object.values(state.completions)
+        .filter((c) => c.completed && c.date === todayKey && !timerLinkedHabitIds.has(c.habitId))
+        .reduce((sum, c) => {
+          const h = state.habits.find((x) => x.id === c.habitId);
+          if (!h) return sum;
+          if (
+            h.category === 'Education' ||
+            h.category === 'Coding & Technology' ||
+            /learn|study|code|coding/i.test(h.title)
+          ) {
+            return sum + (c.minutesSpent || h.targetMinutes);
+          }
+          return sum;
+        }, 0);
+      current = sessionMins + habitMins;
+      break;
+    }
+    case 'reading_minutes':
+      current =
+        habitMinutesForMatcher(
+          (d) => d === todayKey,
+          (cat, title) => cat === 'Reading' || /read|book/i.test(title)
+        ) +
+        sessionMinutesForMatcher(
+          (d) => d === todayKey,
+          (cat, title) => cat === 'Reading' || /read|book/i.test(title)
+        );
       break;
     case 'fitness_minutes':
-      current = minutesForCategory(
-        (d) => d === todayKey,
-        (cat, title) => cat === 'Physical Fitness' || /exercise|workout|run|gym|walk/i.test(title)
-      );
+      current =
+        habitMinutesForMatcher(
+          (d) => d === todayKey,
+          (cat, title) => cat === 'Physical Fitness' || /exercise|workout|run|gym|walk/i.test(title)
+        ) +
+        sessionMinutesForMatcher(
+          (d) => d === todayKey,
+          (cat, title) => cat === 'Physical Fitness' || /exercise|workout|run|gym|walk/i.test(title)
+        );
       break;
     case 'skill_minutes':
       current = state.sessions
         .filter((s) => s.date === todayKey)
         .reduce((sum, s) => sum + s.minutes, 0);
       break;
-    case 'all_habits_today': {
-      const summary = getDayHabitSummary(state, todayKey);
-      current = summary.scheduled > 0 && summary.completed === summary.scheduled ? 1 : 0;
+    case 'all_habits_today':
+      current = areAllDailyMissionsDone(state, todayKey) ? 1 : 0;
       break;
-    }
     case 'weekly_learn_minutes':
       current = state.sessions
         .filter((s) => s.date >= weekStart && s.date <= weekEnd)
@@ -493,13 +676,14 @@ export function getChallengeProgress(
       break;
     }
     case 'weekly_milestone':
+      // Local-timezone safe comparison (never slice UTC ISO string!)
       current = state.skills.reduce((sum, skill) => {
         return (
           sum +
           skill.milestones.filter((m) => {
             if (!m.completed || !m.completedAt) return false;
-            const d = m.completedAt.slice(0, 10);
-            return d >= weekStart && d <= weekEnd;
+            const localDay = timestampToLocalDateKey(m.completedAt);
+            return localDay >= weekStart && localDay <= weekEnd;
           }).length
         );
       }, 0);
@@ -529,14 +713,15 @@ export function getAnalyticsData(
   } else if (range === '90d') {
     keys = getLastNDaysKeys(90, todayKey);
   } else {
-    const earliest = [
-      state.profile.joinedDate,
-      ...state.habits.map((h) => h.createdDate),
-      ...state.sessions.map((s) => s.date),
-      ...Object.values(state.completions).map((c) => c.date),
-    ]
-      .filter(Boolean)
-      .sort()[0] || todayKey;
+    const earliest =
+      [
+        state.profile.joinedDate,
+        ...state.habits.map((h) => h.createdDate),
+        ...state.sessions.map((s) => s.date),
+        ...Object.values(state.completions).map((c) => c.date),
+      ]
+        .filter(Boolean)
+        .sort()[0] || todayKey;
     keys = getDateRangeKeys(earliest, todayKey);
   }
 
@@ -548,51 +733,77 @@ export function getAnalyticsData(
       .reduce((sum, s) => sum + s.minutes, 0);
     return {
       date,
-      label: date.slice(5),
-      completionRate: summary.percent,
+      label: `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`,
+      completionRate: summary.isRestDay ? 0 : summary.percent,
       completedHabits: summary.completed,
-      scheduledHabits: summary.scheduled,
+      scheduledHabits: summary.isRestDay ? 0 : summary.scheduled,
+      isRestDay: summary.isRestDay,
       xp,
       learningMinutes,
       learningHours: Number((learningMinutes / 60).toFixed(2)),
     };
   });
 
+  const restDayCount = dailySeries.filter((d) => d.isRestDay).length;
   const totalScheduled = dailySeries.reduce((s, d) => s + d.scheduledHabits, 0);
   const totalCompleted = dailySeries.reduce((s, d) => s + d.completedHabits, 0);
   const overallCompletionRate =
-    totalScheduled === 0 ? 0 : Math.round((totalCompleted / totalScheduled) * 100);
+    totalScheduled === 0 ? 0 : Math.min(100, Math.round((totalCompleted / totalScheduled) * 100));
 
   const totalLearningMinutes = dailySeries.reduce((s, d) => s + d.learningMinutes, 0);
   const totalXpInRange = dailySeries.reduce((s, d) => s + d.xp, 0);
+  const activeDaysInRange = dailySeries.filter(
+    (d) => d.completedHabits > 0 || d.learningMinutes > 0 || d.xp > 0
+  ).length;
 
-  // Weekly consistency (last 7 days)
+  // Weekly consistency (last 7 days, excluding rest days from denominator)
   const last7 = getLastNDaysKeys(7, todayKey);
-  const w7Sched = last7.reduce((s, d) => s + getDayHabitSummary(state, d).scheduled, 0);
-  const w7Done = last7.reduce((s, d) => s + getDayHabitSummary(state, d).completed, 0);
-  const weeklyConsistency = w7Sched === 0 ? 0 : Math.round((w7Done / w7Sched) * 100);
+  let w7Sched = 0;
+  let w7Done = 0;
+  for (const d of last7) {
+    const s = getDayHabitSummary(state, d);
+    if (!s.isRestDay) {
+      w7Sched += s.scheduled;
+      w7Done += s.completed;
+    }
+  }
+  const weeklyConsistency =
+    w7Sched === 0 ? 0 : Math.min(100, Math.round((w7Done / w7Sched) * 100));
   const weeklyLearningMinutes = state.sessions
     .filter((s) => last7.includes(s.date))
     .reduce((sum, s) => sum + s.minutes, 0);
 
-  // Most consistent habit
+  // Most consistent habit (excludes archived & respects weekly habits)
   const habitStats = state.habits
     .filter((h) => !h.archived)
     .map((h) => {
       let sched = 0;
       let done = 0;
-      for (const d of keys) {
-        if (d < h.createdDate || state.restDays[d]) continue;
-        if (isHabitScheduledOnDate(h, d)) {
-          sched++;
+      if (h.scheduleType === 'weekly') {
+        let activeDays = 0;
+        for (const d of keys) {
+          if (d < h.createdDate || state.restDays[d] || state.freezeUsedDates[d]) continue;
+          activeDays++;
           if (isHabitCompletedOnDate(state, h.id, d)) done++;
+        }
+        sched =
+          activeDays === 0
+            ? 0
+            : Math.max(1, Math.min(activeDays, Math.ceil((activeDays / 7) * h.weeklyTarget)));
+      } else {
+        for (const d of keys) {
+          if (d < h.createdDate || state.restDays[d] || state.freezeUsedDates[d]) continue;
+          if (isHabitScheduledOnDate(h, d)) {
+            sched++;
+            if (isHabitCompletedOnDate(state, h.id, d)) done++;
+          }
         }
       }
       return {
         habit: h,
         done,
         sched,
-        rate: sched === 0 ? 0 : Math.round((done / sched) * 100),
+        rate: sched === 0 ? 0 : Math.min(100, Math.round((done / sched) * 100)),
       };
     })
     .filter((x) => x.done > 0)
@@ -616,33 +827,44 @@ export function getAnalyticsData(
 
   const mostPractisedSkill = skillBreakdown.find((s) => s.minutes > 0) ?? null;
   const mostConsistentHabit = habitStats[0] ?? null;
+  const hasAnyActivity = totalCompleted > 0 || totalLearningMinutes > 0 || totalXpInRange > 0;
 
   // Dynamic data-driven insights
   const insights: string[] = [];
-  if (w7Sched > 0) {
+  if (!hasAnyActivity) {
     insights.push(
-      `You completed ${weeklyConsistency}% of your planned habits in the last 7 days (${w7Done}/${w7Sched}).`
+      'No activity logged in this period yet. Complete a habit or log a skill session to unlock insights.'
     );
-  }
-  if (weeklyLearningMinutes > 0) {
-    insights.push(
-      `You invested ${formatDuration(weeklyLearningMinutes)} into skill development this week.`
-    );
-  }
-  if (mostConsistentHabit) {
-    insights.push(
-      `Your most consistent habit is “${mostConsistentHabit.habit.title}” at ${mostConsistentHabit.rate}% completion.`
-    );
-  }
-  if (mostPractisedSkill) {
-    insights.push(
-      `Most practised skill: ${mostPractisedSkill.name} (${formatDuration(mostPractisedSkill.minutes)}).`
-    );
-  }
-  if (insights.length === 0) {
-    insights.push(
-      'Complete a few habits or log a skill session to unlock personalized growth insights.'
-    );
+  } else {
+    if (activeDaysInRange === 1) {
+      insights.push(
+        `Day 1 logged! You earned ${totalXpInRange} XP across ${totalCompleted} habit(s) — show up tomorrow to build momentum.`
+      );
+    } else if (w7Sched > 0) {
+      insights.push(
+        `You completed ${weeklyConsistency}% of your planned habits in the last 7 days (${w7Done}/${w7Sched}).`
+      );
+    }
+    if (weeklyLearningMinutes > 0) {
+      insights.push(
+        `You invested ${formatDuration(weeklyLearningMinutes)} into skill development this week.`
+      );
+    }
+    if (mostConsistentHabit) {
+      insights.push(
+        `Most consistent habit: “${mostConsistentHabit.habit.title}” (${mostConsistentHabit.rate}% rate).`
+      );
+    }
+    if (mostPractisedSkill) {
+      insights.push(
+        `Top skill: ${mostPractisedSkill.name} (${formatDuration(mostPractisedSkill.minutes)}).`
+      );
+    }
+    if (restDayCount > 0) {
+      insights.push(
+        `${restDayCount} recovery rest ${restDayCount === 1 ? 'day' : 'days'} excluded so your rate reflects active days fairly.`
+      );
+    }
   }
 
   return {
@@ -657,6 +879,9 @@ export function getAnalyticsData(
     mostConsistentHabit,
     mostPractisedSkill,
     skillBreakdown,
+    hasAnyActivity,
+    activeDaysInRange,
+    restDayCount,
     insights,
   };
 }

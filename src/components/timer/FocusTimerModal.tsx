@@ -235,10 +235,11 @@ export function FocusTimerModal() {
               </label>
               <select
                 value={timer.linkedSkillId}
+                disabled={timer.isRunning}
                 onChange={(e) =>
                   setTimerConfig({ linkedSkillId: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-xl border border-line bg-elevated px-3 py-2.5 text-xs font-semibold text-ink focus:border-accent focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-line bg-elevated px-3 py-2.5 text-xs font-semibold text-ink focus:border-accent focus:outline-none disabled:opacity-60"
               >
                 <option value="">None (general focus)</option>
                 {state.skills.map((sk) => (
@@ -254,10 +255,11 @@ export function FocusTimerModal() {
               </label>
               <select
                 value={timer.linkedHabitId}
+                disabled={timer.isRunning}
                 onChange={(e) =>
                   setTimerConfig({ linkedHabitId: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-xl border border-line bg-elevated px-3 py-2.5 text-xs font-semibold text-ink focus:border-accent focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-line bg-elevated px-3 py-2.5 text-xs font-semibold text-ink focus:border-accent focus:outline-none disabled:opacity-60"
               >
                 <option value="">None</option>
                 {state.habits

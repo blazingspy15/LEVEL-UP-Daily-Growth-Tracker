@@ -6,7 +6,7 @@ import type {
 } from '../types';
 
 export const APP_STORAGE_KEY = 'level_up_growth_tracker_v1';
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export const HABIT_CATEGORIES: HabitCategory[] = [
   'Education',

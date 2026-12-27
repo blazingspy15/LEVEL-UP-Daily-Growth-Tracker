@@ -13,6 +13,7 @@ import {
   Sparkles,
   Clock,
   BookHeart,
+  Brain,
 } from 'lucide-react';
 import { DAILY_CHALLENGES, MOTIVATIONAL_QUOTES } from '../../lib/constants';
 import { formatDuration, formatReadableDate, parseLocalDateKey } from '../../lib/dates';
@@ -259,7 +260,8 @@ export function HomeView({
             <button
               onClick={() => toggleRestDay(todayKey)}
               title="Toggle rest day"
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold transition ${
+              aria-pressed={summary.isRestDay}
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold transition ${
                 summary.isRestDay
                   ? 'bg-amber-500/20 text-amber-400'
                   : 'bg-elevated text-muted hover:text-ink'
@@ -270,6 +272,38 @@ export function HomeView({
             </button>
           </div>
         </div>
+      </section>
+
+      {/* Primary Quick Actions */}
+      <section aria-label="Quick actions" className="grid grid-cols-4 gap-2">
+        <button
+          onClick={() => setTimerOpen(true)}
+          className="flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-line bg-surface p-2 text-center transition hover:border-accent/40 active:scale-95"
+        >
+          <Timer className="h-4 w-4 text-accent" />
+          <span className="text-[10px] font-bold text-ink">Focus</span>
+        </button>
+        <button
+          onClick={() => onQuickLogSkill()}
+          className="flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-line bg-surface p-2 text-center transition hover:border-sky-400/40 active:scale-95"
+        >
+          <Brain className="h-4 w-4 text-sky-400" />
+          <span className="text-[10px] font-bold text-ink">Log Skill</span>
+        </button>
+        <button
+          onClick={() => setReflectionOpen(true)}
+          className="flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-line bg-surface p-2 text-center transition hover:border-violet-400/40 active:scale-95"
+        >
+          <BookHeart className="h-4 w-4 text-violet-400" />
+          <span className="text-[10px] font-bold text-ink">Reflect</span>
+        </button>
+        <button
+          onClick={onQuickAddHabit}
+          className="flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-line bg-surface p-2 text-center transition hover:border-accent/40 active:scale-95"
+        >
+          <Plus className="h-4 w-4 text-emerald-400" />
+          <span className="text-[10px] font-bold text-ink">New Habit</span>
+        </button>
       </section>
 
       {/* Today's Missions */}
