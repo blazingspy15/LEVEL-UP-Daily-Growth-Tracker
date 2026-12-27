@@ -1,0 +1,48 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Web Build
+dist/
+dist-ssr/
+*.local
+
+# Android Build & Local SDK Config
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+android/local.properties
+android/.idea/
+android/*.iml
+android/.cxx/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+
+# Signing Credentials & Secrets (NEVER commit!)
+*.jks
+*.keystore
+*.p12
+*.pepk
+key.properties
+android/key.properties
+android/app/keystore*
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Generated binary outputs (publish via GitHub Releases instead)
+*.apk
+*.aab
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

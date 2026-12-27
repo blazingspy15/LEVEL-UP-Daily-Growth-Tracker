@@ -1,0 +1,114 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f6f7f4;
+  --surface: #ffffff;
+  --elevated: #eff2eb;
+  --line: rgba(15, 23, 42, 0.08);
+  --ink: #0f1115;
+  --muted: #525866;
+  --faint: #868e9c;
+  --accent: #65a30d;
+  --accent-soft: rgba(101, 163, 13, 0.12);
+  --accent-ink: #ffffff;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #09090b;
+  --surface: #111216;
+  --elevated: #181a20;
+  --line: rgba(255, 255, 255, 0.075);
+  --ink: #f4f4f5;
+  --muted: #a1a1aa;
+  --faint: #62646d;
+  --accent: #a3e635;
+  --accent-soft: rgba(163, 230, 53, 0.13);
+  --accent-ink: #09090b;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  * {
+    border-color: var(--line);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.safe-top {
+  padding-top: max(env(safe-area-inset-top), 0.75rem);
+}
+
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
+}
+
+.glass-nav {
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+/* Refined subtle scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.2);
+  border-radius: 999px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.subtle-grid-bg {
+  background-image: radial-gradient(
+    circle at 50% -20%,
+    rgba(163, 230, 53, 0.1),
+    transparent 52%
+  );
+}
+
+@keyframes pulseRing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(163, 230, 53, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 12px rgba(163, 230, 53, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(163, 230, 53, 0);
+  }
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 2.2s infinite;
+}
