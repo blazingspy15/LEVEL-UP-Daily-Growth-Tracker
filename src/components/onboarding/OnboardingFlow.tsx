@@ -15,6 +15,7 @@ import {
   STARTER_SKILLS,
 } from '../../lib/constants';
 import { useApp } from '../../store/AppContext';
+import { TimePickerField } from '../ui/TimePickerModal';
 
 export function OnboardingFlow() {
   const { completeOnboarding, skipOnboarding, state } = useApp();
@@ -395,11 +396,11 @@ export function OnboardingFlow() {
                       <Bell className="h-4 w-4 text-accent" />
                       Preferred reminder time
                     </span>
-                    <input
-                      type="time"
+                    <TimePickerField
                       value={reminderTime}
-                      onChange={(e) => setReminderTime(e.target.value)}
-                      className="rounded-xl border border-line bg-elevated px-3 py-1.5 font-mono text-sm font-semibold text-ink focus:border-accent focus:outline-none"
+                      onChange={setReminderTime}
+                      timeFormat={state.profile.timeFormat}
+                      label="Preferred Reminder Time"
                     />
                   </div>
                 </div>

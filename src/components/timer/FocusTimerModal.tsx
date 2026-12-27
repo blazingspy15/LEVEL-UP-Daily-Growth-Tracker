@@ -1,4 +1,5 @@
-import { Play, Pause, RotateCcw, SkipForward, CheckCircle2, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Play, Pause, RotateCcw, SkipForward, CheckCircle2, Sparkles, Minus, Plus } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { Modal } from '../ui/Modal';
 import { ProgressRing } from '../ui/ProgressRing';
@@ -18,6 +19,29 @@ export function FocusTimerModal() {
   } = useApp();
 
   const { timer } = state;
+  const [customDraft, setCustomDraft] = useState<string>(String(timer.customMinutes));
+
+  useEffect(() => {
+    setCustomDraft(String(timer.customMinutes));
+  }, [timer.customMinutes, timerOpen]);
+
+  const commitCustomMinutes = (raw: string) => {
+    const parsed = parseInt(raw, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(180, parsed))
+      : timer.customMinutes || 25;
+    setCustomDraft(String(clamped));
+    setTimerConfig({ customMinutes: clamped });
+  };
+
+  const stepCustomMinutes = (delta: number) => {
+    const base = parseInt(customDraft, 10);
+    const current = Number.isFinite(base) ? base : timer.customMinutes;
+    const next = Math.max(1, Math.min(180, current + delta));
+    setCustomDraft(String(next));
+    setTimerConfig({ customMinutes: next });
+  };
+
   const minutes = Math.floor(timer.remainingSeconds / 60);
   const seconds = timer.remainingSeconds % 60;
   const percent =
@@ -137,35 +161,74 @@ export function FocusTimerModal() {
               ))}
             </div>
           ) : (
-            <div className="mt-3 flex items-center gap-2">
-              {[15, 30, 45, 60].map((m) => (
+            <div className="mt-3 flex w-full flex-col items-center gap-2.5">
+              <div className="flex flex-wrap justify-center gap-2">
+                {[15, 25, 30, 45, 60].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={timer.isRunning}
+                    onClick={() => {
+                      setCustomDraft(String(m));
+                      setTimerConfig({ customMinutes: m });
+                    }}
+                    className={`min-h-[34px] rounded-full border px-3 py-1 font-mono text-xs font-bold transition active:scale-95 disabled:opacity-50 ${
+                      timer.customMinutes === m
+                        ? 'border-accent/60 bg-accent-soft text-accent'
+                        : 'border-line bg-elevated text-muted'
+                    }`}
+                  >
+                    {m}m
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
                 <button
-                  key={m}
+                  type="button"
                   disabled={timer.isRunning}
-                  onClick={() => setTimerConfig({ customMinutes: m })}
-                  className={`rounded-full border px-3 py-1 font-mono text-[11px] font-bold ${
-                    timer.customMinutes === m
-                      ? 'border-accent/60 bg-accent-soft text-accent'
-                      : 'border-line bg-elevated text-muted'
-                  }`}
+                  aria-label="Decrease custom minutes by 5"
+                  onClick={() => stepCustomMinutes(-5)}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-elevated text-ink transition active:scale-90 disabled:opacity-50"
                 >
-                  {m}m
+                  <Minus className="h-4 w-4" />
                 </button>
-              ))}
-              <input
-                type="number"
-                min={1}
-                max={180}
-                disabled={timer.isRunning}
-                value={timer.customMinutes}
-                onChange={(e) =>
-                  setTimerConfig({
-                    customMinutes: Math.max(1, Math.min(180, Number(e.target.value) || 25)),
-                  })
-                }
-                aria-label="Custom minutes"
-                className="w-16 rounded-full border border-line bg-bg px-2.5 py-1 text-center font-mono text-xs font-bold text-ink focus:border-accent focus:outline-none"
-              />
+                <div className="flex items-center gap-1.5 rounded-xl border border-line bg-bg px-3 py-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    disabled={timer.isRunning}
+                    value={customDraft}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                      setCustomDraft(digits);
+                      const parsed = parseInt(digits, 10);
+                      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 180) {
+                        setTimerConfig({ customMinutes: parsed });
+                      }
+                    }}
+                    onBlur={() => commitCustomMinutes(customDraft)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitCustomMinutes(customDraft);
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    aria-label="Custom minutes"
+                    className="w-12 bg-transparent text-center font-mono text-sm font-bold text-ink focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="text-xs font-semibold text-muted">min</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={timer.isRunning}
+                  aria-label="Increase custom minutes by 5"
+                  onClick={() => stepCustomMinutes(5)}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-elevated text-ink transition active:scale-90 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -202,7 +265,16 @@ export function FocusTimerModal() {
             </button>
 
             <button
-              onClick={timer.isRunning ? pauseTimer : startTimer}
+              onClick={() => {
+                if (timer.isRunning) {
+                  pauseTimer();
+                } else {
+                  if (timer.mode === 'custom' && customDraft !== String(timer.customMinutes)) {
+                    commitCustomMinutes(customDraft);
+                  }
+                  startTimer();
+                }
+              }}
               className="flex h-16 w-28 items-center justify-center gap-2 rounded-3xl bg-accent text-base font-extrabold text-accent-ink shadow-glow transition active:scale-95"
             >
               {timer.isRunning ? (

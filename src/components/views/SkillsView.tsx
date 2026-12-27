@@ -502,11 +502,18 @@ export function SkillsView({
               ))}
             </div>
             <input
-              type="number"
-              min={1}
-              max={600}
-              value={sessionMinutes}
-              onChange={(e) => setSessionMinutes(Number(e.target.value))}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              value={sessionMinutes === 0 ? '' : String(sessionMinutes)}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                setSessionMinutes(digits === '' ? 0 : Math.min(600, parseInt(digits, 10)));
+              }}
+              onBlur={() => {
+                if (sessionMinutes < 1) setSessionMinutes(15);
+              }}
+              aria-label="Practice duration in minutes"
               className="mt-2.5 w-full rounded-2xl border border-line bg-elevated px-4 py-3 font-mono text-sm font-bold text-ink focus:border-accent focus:outline-none"
             />
           </div>

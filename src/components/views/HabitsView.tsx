@@ -35,6 +35,7 @@ import { useApp } from '../../store/AppContext';
 import type { Habit, HabitCategory, ScheduleType } from '../../types';
 import { Modal } from '../ui/Modal';
 import { ConfirmModal } from '../ui/ConfirmModal';
+import { TimePickerField } from '../ui/TimePickerModal';
 
 interface HabitsViewProps {
   externalCreateOpen: boolean;
@@ -714,17 +715,28 @@ export function HabitsView({
 
             {scheduleType === 'weekly' && (
               <div className="mt-2.5 flex items-center justify-between rounded-xl border border-line bg-elevated px-3.5 py-2.5">
-                <span className="text-xs text-muted">Times per week</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={7}
-                  value={weeklyTarget}
-                  onChange={(e) =>
-                    setWeeklyTarget(Math.max(1, Math.min(7, Number(e.target.value) || 1)))
-                  }
-                  className="w-14 rounded-lg border border-line bg-bg px-2 py-1 text-center font-mono text-xs font-bold text-ink"
-                />
+                <span className="text-xs font-semibold text-muted">Times per week</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease times per week"
+                    onClick={() => setWeeklyTarget((v) => Math.max(1, v - 1))}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface text-sm font-bold text-ink active:scale-90"
+                  >
+                    −
+                  </button>
+                  <span className="w-6 text-center font-mono text-sm font-bold text-ink tabular-nums">
+                    {weeklyTarget}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase times per week"
+                    onClick={() => setWeeklyTarget((v) => Math.min(7, v + 1))}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface text-sm font-bold text-ink active:scale-90"
+                  >
+                    +
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -733,23 +745,34 @@ export function HabitsView({
             <div>
               <label className="text-xs font-bold text-muted">Target (min)</label>
               <input
-                type="number"
-                min={1}
-                max={480}
-                value={targetMinutes}
-                onChange={(e) => setTargetMinutes(Number(e.target.value))}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={targetMinutes === 0 ? '' : String(targetMinutes)}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                  setTargetMinutes(digits === '' ? 0 : Math.min(480, parseInt(digits, 10)));
+                }}
+                onBlur={() => {
+                  if (targetMinutes < 1) setTargetMinutes(20);
+                }}
                 className="mt-1.5 w-full rounded-2xl border border-line bg-elevated px-4 py-3 font-mono text-sm font-semibold text-ink focus:border-accent focus:outline-none"
               />
             </div>
             <div>
               <label className="text-xs font-bold text-muted">XP Reward</label>
               <input
-                type="number"
-                min={5}
-                max={50}
-                step={5}
-                value={xpReward}
-                onChange={(e) => setXpReward(Number(e.target.value))}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={xpReward === 0 ? '' : String(xpReward)}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 2);
+                  setXpReward(digits === '' ? 0 : Math.min(50, parseInt(digits, 10)));
+                }}
+                onBlur={() => {
+                  if (xpReward < 5) setXpReward(10);
+                }}
                 className="mt-1.5 w-full rounded-2xl border border-line bg-elevated px-4 py-3 font-mono text-sm font-semibold text-ink focus:border-accent focus:outline-none"
               />
             </div>
@@ -762,11 +785,12 @@ export function HabitsView({
             </label>
             <div className="flex items-center gap-2">
               {reminderEnabled && (
-                <input
-                  type="time"
+                <TimePickerField
                   value={reminderTime}
-                  onChange={(e) => setReminderTime(e.target.value)}
-                  className="rounded-lg border border-line bg-bg px-2 py-1 font-mono text-xs text-ink"
+                  onChange={setReminderTime}
+                  timeFormat={state.profile.timeFormat}
+                  label="Habit Reminder Time"
+                  compact
                 />
               )}
               <button

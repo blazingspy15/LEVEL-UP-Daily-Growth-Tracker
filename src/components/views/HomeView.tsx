@@ -56,6 +56,7 @@ export function HomeView({
   } = useApp();
 
   const [editingMinId, setEditingMinId] = useState<string | null>(null);
+  const [editingMinDraft, setEditingMinDraft] = useState<string>('');
 
   const summary = useMemo(
     () => getDayHabitSummary(state, todayKey),
@@ -391,45 +392,77 @@ export function HomeView({
                     </div>
 
                     {done && editingMinId === habit.id && (
-                      <div className="mt-2 flex items-center gap-2">
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         <input
-                          type="number"
-                          min={1}
-                          max={600}
-                          defaultValue={actualMin || habit.targetMinutes}
-                          onBlur={(e) => {
-                            updateHabitMinutes(
-                              habit.id,
-                              todayKey,
-                              Number(e.target.value) || habit.targetMinutes
-                            );
-                            setEditingMinId(null);
-                          }}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          value={editingMinDraft}
+                          onChange={(e) =>
+                            setEditingMinDraft(e.target.value.replace(/\D/g, '').slice(0, 3))
+                          }
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
-                              updateHabitMinutes(
-                                habit.id,
-                                todayKey,
-                                Number((e.target as HTMLInputElement).value) ||
-                                  habit.targetMinutes
-                              );
+                              const parsed = parseInt(editingMinDraft, 10);
+                              if (Number.isFinite(parsed) && parsed >= 1) {
+                                updateHabitMinutes(habit.id, todayKey, Math.min(600, parsed));
+                              }
                               setEditingMinId(null);
                             }
                           }}
                           autoFocus
-                          className="w-20 rounded-lg border border-accent bg-bg px-2 py-1 font-mono text-xs text-ink focus:outline-none"
+                          aria-label={`Actual minutes for ${habit.title}`}
+                          className="w-16 rounded-lg border border-accent bg-bg px-2 py-1.5 text-center font-mono text-xs font-bold text-ink focus:outline-none"
                         />
-                        <span className="text-[11px] text-muted">actual minutes</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cur = parseInt(editingMinDraft, 10) || 0;
+                            setEditingMinDraft(String(Math.min(600, cur + 5)));
+                          }}
+                          className="rounded-lg border border-line bg-elevated px-2 py-1.5 font-mono text-[11px] font-bold text-ink active:scale-95"
+                        >
+                          +5
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parseInt(editingMinDraft, 10);
+                            updateHabitMinutes(
+                              habit.id,
+                              todayKey,
+                              Number.isFinite(parsed) && parsed >= 1
+                                ? Math.min(600, parsed)
+                                : actualMin || habit.targetMinutes
+                            );
+                            setEditingMinId(null);
+                          }}
+                          className="rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-bold text-accent-ink active:scale-95"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingMinId(null)}
+                          className="rounded-lg px-1.5 py-1.5 text-[11px] font-semibold text-muted hover:text-ink"
+                        >
+                          Cancel
+                        </button>
                       </div>
                     )}
                   </div>
 
                   {done ? (
                     <button
-                      onClick={() =>
-                        setEditingMinId(editingMinId === habit.id ? null : habit.id)
-                      }
-                      className="rounded-xl bg-elevated px-2.5 py-1.5 text-[11px] font-semibold text-muted hover:text-ink"
+                      onClick={() => {
+                        if (editingMinId === habit.id) {
+                          setEditingMinId(null);
+                        } else {
+                          setEditingMinDraft(String(actualMin || habit.targetMinutes));
+                          setEditingMinId(habit.id);
+                        }
+                      }}
+                      className="min-h-[36px] rounded-xl bg-elevated px-3 py-1.5 text-[11px] font-bold text-muted hover:text-ink active:scale-95"
                     >
                       Time
                     </button>

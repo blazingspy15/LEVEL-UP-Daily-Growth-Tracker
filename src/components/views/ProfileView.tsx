@@ -33,6 +33,7 @@ import { isSupabaseConfigured } from '../../lib/supabase';
 import { useApp } from '../../store/AppContext';
 import { Modal } from '../ui/Modal';
 import { ConfirmModal } from '../ui/ConfirmModal';
+import { TimePickerField } from '../ui/TimePickerModal';
 
 export function ProfileView() {
   const {
@@ -437,13 +438,13 @@ export function ProfileView() {
           </button>
         </div>
 
-        <div className="mt-3.5 flex items-center justify-between rounded-2xl border border-line bg-elevated/60 px-3.5 py-2.5">
+        <div className="mt-3.5 flex items-center justify-between gap-2 rounded-2xl border border-line bg-elevated/60 px-3.5 py-2.5">
           <span className="text-xs font-semibold text-muted">Daily Reminder Time</span>
-          <input
-            type="time"
+          <TimePickerField
             value={state.profile.reminderTime}
-            onChange={(e) => updateProfile({ reminderTime: e.target.value })}
-            className="rounded-lg border border-line bg-bg px-2 py-1 font-mono text-xs font-bold text-ink"
+            onChange={(next) => updateProfile({ reminderTime: next })}
+            timeFormat={state.profile.timeFormat}
+            label="Daily Reminder Time"
           />
         </div>
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'level-up-v2';
+const CACHE_NAME = 'level-up-v3';
 const APP_SHELL = [
   '/',
   '/index.html',

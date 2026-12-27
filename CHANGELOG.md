@@ -2,6 +2,17 @@
 
 All notable changes to **LEVEL UP – Daily Growth Tracker** are documented here.
 
+## [1.1.1] - 2026-12-27
+
+### Fixed
+- **Custom Time Picker for Mobile & Android WebView (`TimePickerField`)**: Replaced native `<input type="time">` controls in **Profile**, **Habits**, and **Onboarding** with a custom touch-friendly modal time picker (`+`/`-` hour & minute steppers, `AM`/`PM` toggle in 12h mode, quick minute chips, common presets, and explicit **Set Time** / **Cancel** buttons) that respects 12h/24h preferences and never clears to an invalid empty string.
+- **Custom Focus Timer Duration Input**: Fixed a bug where clearing `25` to type another number immediately snapped back to `25` (causing `4` to become `254` → clamped to `180`). Added buffered numeric draft state (`inputMode="numeric"`) plus `−5` / `+5` step buttons and a `25m` preset chip.
+- **Completed Habit Inline "Time" Editor (`Home`)**: Replaced fragile `onBlur`-only number input with a controlled numeric draft, `+5` chip, and explicit **Save** / **Cancel** buttons.
+- **Mobile Numeric Inputs (`Habits` & `Skills`)**: Updated `targetMinutes`, `xpReward`, and `sessionMinutes` inputs to allow free backspacing/typing without snapping to `0`, and replaced `weeklyTarget` number input with `−` / `+` stepper buttons.
+
+### Changed
+- Bumped web version to `1.1.1`, service worker cache to `level-up-v3`, and Android `versionName` to `"1.1.1"` (`versionCode 3`).
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
